@@ -155,7 +155,7 @@
         -->
         <provider
             android:name="app.skein.core.vault.provider.VaultDocumentsProvider"
-            android:authorities="app.skein.documents"
+            android:authorities="${applicationId}.documents"
             android:exported="true"
             android:grantUriPermissions="false"
             android:permission="android.permission.MANAGE_DOCUMENTS">

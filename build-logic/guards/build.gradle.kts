@@ -53,6 +53,10 @@ gradlePlugin {
         }
         // E10.I3 (skein-gzr): not a "guard.*" id — contractReport reports,
         // it does not gate the build (see ContractReportPlugin's KDoc).
+        register("noNetworkCode") {
+            id = "app.skein.guard.network"
+            implementationClass = "app.skein.gradle.NoNetworkCodeGuardPlugin"
+        }
         register("contractReport") {
             id = "app.skein.contractreport"
             implementationClass = "app.skein.gradle.ContractReportPlugin"

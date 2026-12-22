@@ -25,6 +25,13 @@ abstract class DependencyGuardTask : DefaultTask() {
     @get:Input
     abstract val resolvedGroups: SetProperty<String>
 
+    /** skein-ot8k: path of the module being checked, and every project on this classpath. */
+    @get:Input
+    abstract val modulePath: Property<String>
+
+    @get:Input
+    abstract val resolvedProjectPaths: SetProperty<String>
+
     @TaskAction
     fun checkDependencies() {
         val configuration = configurationName.get()
@@ -34,7 +41,21 @@ abstract class DependencyGuardTask : DefaultTask() {
             .map { group ->
                 "GUARD VIOLATION: banned dependency group '$group' resolved on classpath " +
                     "'$configuration'. Spec §2.2 forbids Google Play Services / Firebase / ML Kit."
-            }
+            }.toMutableList()
+
+        // Private Skein must never link Skein Field's code (its network client
+        // in particular). Only modules under `:field` may depend on `:field`.
+        val module = modulePath.getOrElse("")
+        if (!module.startsWith(FIELD_PREFIX)) {
+            violations +=
+                resolvedProjectPaths.getOrElse(emptySet())
+                    .filter { it.startsWith(FIELD_PREFIX) }
+                    .sorted()
+                    .map { path ->
+                        "GUARD VIOLATION: Skein Field module '$path' resolved on classpath '$configuration' " +
+                            "of '$module'. Private Skein must not depend on network-capable Field code."
+                    }
+        }
 
         if (violations.isNotEmpty()) {
             throw GradleException(violations.joinToString("\n"))
@@ -42,6 +63,8 @@ abstract class DependencyGuardTask : DefaultTask() {
     }
 
     companion object {
+        const val FIELD_PREFIX = ":field:"
+
         val BANNED_GROUPS = listOf(
             "com.google.android.gms",
             "com.google.firebase",

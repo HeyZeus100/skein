@@ -2,6 +2,7 @@ package app.skein.gradle
 
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 
@@ -34,15 +35,39 @@ class DependencyGuardPlugin : Plugin<Project> {
             val resolvedGroupsProvider = incoming.resolutionResult.rootComponent.map { root ->
                 collectGroups(root)
             }
+            val resolvedProjectsProvider = incoming.resolutionResult.rootComponent.map { root ->
+                collectProjectPaths(root)
+            }
+            val ownPath = project.path
 
             val task = project.tasks.register(taskName, DependencyGuardTask::class.java) {
                 group = "verification"
                 description = "Checks '$configurationName' for banned dependency groups."
                 this.configurationName.set(configurationName)
                 resolvedGroups.set(resolvedGroupsProvider)
+                modulePath.set(ownPath)
+                resolvedProjectPaths.set(resolvedProjectsProvider)
             }
             aggregate.configure { dependsOn(task) }
         }
+    }
+
+    private fun collectProjectPaths(root: ResolvedComponentResult): Set<String> {
+        val paths = mutableSetOf<String>()
+        val visited = mutableSetOf<ResolvedComponentResult>()
+
+        fun visit(component: ResolvedComponentResult) {
+            if (!visited.add(component)) return
+            (component.id as? ProjectComponentIdentifier)?.let { paths += it.projectPath }
+            component.dependencies.forEach { dependency ->
+                if (dependency is ResolvedDependencyResult && !dependency.isConstraint) {
+                    visit(dependency.selected)
+                }
+            }
+        }
+
+        visit(root)
+        return paths
     }
 
     private fun collectGroups(root: ResolvedComponentResult): Set<String> {

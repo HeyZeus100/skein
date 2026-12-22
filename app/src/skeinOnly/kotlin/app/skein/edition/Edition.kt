@@ -1,0 +1,17 @@
+// skein-ot8k — the edition seam. The sources under `app/src/main` are built
+// into two apps: private Skein (`:app`) and Skein Field (`:field:app`). This
+// directory is compiled ONLY into private Skein; Skein Field supplies its own
+// file with the same package and names.
+//
+// Private Skein's edition adds nothing: no extra surface, and no network.
+
+package app.skein.edition
+
+import androidx.compose.runtime.Composable
+import app.skein.vault.VaultSession
+
+/** Drawn over the unlocked shell. Private Skein draws nothing here. */
+@Suppress("UNUSED_PARAMETER")
+@Composable
+internal fun EditionOverlay(session: VaultSession) {
+}

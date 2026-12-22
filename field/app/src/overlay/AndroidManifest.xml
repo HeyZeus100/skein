@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    skein-ot8k: everything Skein Field's manifest adds to, or changes in, the
+    manifest it shares with Skein (app/src/main/AndroidManifest.xml).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        The one permission that separates Field from Skein. Field talks to a
+        model on the owner's Mac over HTTPS. ManifestGuardTask allows this for
+        `:field:app` only and still refuses ACCESS_NETWORK_STATE.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="@string/field_app_name"
+        android:networkSecurityConfig="@xml/field_network_security"
+        android:usesCleartextTraffic="false"
+        tools:replace="android:label" />
+</manifest>

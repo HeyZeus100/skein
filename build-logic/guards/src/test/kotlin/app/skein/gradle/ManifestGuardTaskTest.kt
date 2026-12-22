@@ -171,4 +171,41 @@ class ManifestGuardTaskTest {
         assertTrue(error.message!!.contains("GUARD VIOLATION"))
         assertTrue(error.message!!.contains("exported"))
     }
+
+    // skein-ot8k: only Skein Field's app may request INTERNET, and nothing else that is banned.
+
+    private val internet = """<uses-permission android:name="android.permission.INTERNET" />"""
+    private val networkState = """<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />"""
+
+    private fun withOutsideApplication(extra: String) =
+        cleanManifest().replace("<application>", "$extra\n<application>")
+
+    @Test
+    fun `Skein Field's allowance lets INTERNET through`() {
+        val task = taskFor(manifestFile("field.xml", withOutsideApplication(internet)))
+        task.allowedPermissions.set(ManifestGuardTask.FIELD_APP_ALLOWED_PERMISSIONS)
+
+        task.checkManifest()
+    }
+
+    @Test
+    fun `Skein Field's allowance still refuses ACCESS_NETWORK_STATE`() {
+        val task = taskFor(manifestFile("field-state.xml", withOutsideApplication(internet + networkState)))
+        task.allowedPermissions.set(ManifestGuardTask.FIELD_APP_ALLOWED_PERMISSIONS)
+
+        val error = runCatching { task.checkManifest() }.exceptionOrNull()
+            ?: throw AssertionError("expected a GradleException for ACCESS_NETWORK_STATE")
+        assertTrue(error.message!!.contains("ACCESS_NETWORK_STATE"))
+    }
+
+    @Test
+    fun `without the allowance the same manifest is refused, and the allowance is INTERNET only`() {
+        val task = taskFor(manifestFile("private.xml", withOutsideApplication(internet)))
+
+        val error = runCatching { task.checkManifest() }.exceptionOrNull()
+            ?: throw AssertionError("expected a GradleException for INTERNET in private Skein")
+        assertTrue(error.message!!.contains("android.permission.INTERNET"))
+        assertTrue(ManifestGuardTask.FIELD_APP_ALLOWED_PERMISSIONS == setOf("android.permission.INTERNET"))
+        assertTrue(ManifestGuardTask.FIELD_APP_PATH == ":field:app")
+    }
 }

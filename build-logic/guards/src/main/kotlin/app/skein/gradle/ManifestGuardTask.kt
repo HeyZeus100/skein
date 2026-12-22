@@ -4,6 +4,7 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.PathSensitive
@@ -31,6 +32,14 @@ abstract class ManifestGuardTask : DefaultTask() {
     @get:Input
     abstract val variantName: Property<String>
 
+    /**
+     * skein-ot8k: banned permissions this one module may declare. Empty for
+     * every module except Skein Field's app (see [ManifestGuardPlugin]); it
+     * is set by module path inside the plugin, never from a build script.
+     */
+    @get:Input
+    abstract val allowedPermissions: SetProperty<String>
+
     @TaskAction
     fun checkManifest() {
         val manifestFile = mergedManifest.get().asFile
@@ -38,7 +47,8 @@ abstract class ManifestGuardTask : DefaultTask() {
         val violations = mutableListOf<String>()
         val rawText = manifestFile.readText()
 
-        BANNED_PERMISSIONS.forEach { permission ->
+        val allowed = allowedPermissions.getOrElse(emptySet())
+        BANNED_PERMISSIONS.filterNot { it in allowed }.forEach { permission ->
             if (rawText.contains(permission)) {
                 violations += "GUARD VIOLATION: banned permission '$permission' found in the merged " +
                     "manifest for variant '$variant' (${manifestFile.path}). Spec §2.1/§2.2 forbid it."
@@ -93,6 +103,10 @@ abstract class ManifestGuardTask : DefaultTask() {
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
         )
+
+        /** The only module that may request network access, and the only permission it may add. */
+        const val FIELD_APP_PATH = ":field:app"
+        val FIELD_APP_ALLOWED_PERMISSIONS = setOf("android.permission.INTERNET")
 
         const val BANNED_COMPONENT_PREFIX = "com.google.android.gms"
 

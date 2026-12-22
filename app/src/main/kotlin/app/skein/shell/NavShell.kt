@@ -26,6 +26,7 @@ import app.skein.core.model.PersonaService
 import app.skein.core.navigation.Destination
 import app.skein.core.navigation.SkeinId
 import app.skein.core.navigation.destination
+import app.skein.edition.EditionOverlay
 import app.skein.feature.chat.ChatModelStatus
 import app.skein.feature.chat.entries.ChatDetailPlaceholder
 import app.skein.feature.chat.entries.ChatEntry
@@ -196,7 +197,10 @@ internal fun NavShell(
         history = history,
         spaces = rememberSpaces(personas, shell),
         search = remember(session) { vaultSearch(session.repository) },
-        overlay = { DocumentDeleteUi(deletions.coordinator) },
+        overlay = {
+            DocumentDeleteUi(deletions.coordinator)
+            EditionOverlay(session)
+        },
         detailPlaceholder = { destination ->
             when (destination) {
                 Destination.CHAT -> ChatDetailPlaceholder(shell, chat)

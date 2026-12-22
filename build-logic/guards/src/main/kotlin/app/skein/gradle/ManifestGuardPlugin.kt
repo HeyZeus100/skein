@@ -35,6 +35,13 @@ class ManifestGuardPlugin : Plugin<Project> {
                 description = "Checks the merged manifest for variant '${variant.name}'."
                 mergedManifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
                 variantName.set(variant.name)
+                allowedPermissions.set(
+                    if (project.path == ManifestGuardTask.FIELD_APP_PATH) {
+                        ManifestGuardTask.FIELD_APP_ALLOWED_PERMISSIONS
+                    } else {
+                        emptySet()
+                    },
+                )
             }
             aggregate.configure { dependsOn(variantTask) }
         }

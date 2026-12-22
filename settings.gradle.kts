@@ -48,4 +48,8 @@ include(
     ":testing",
     ":testing-fakes",
     ":testing-ui",
+    // Skein Field (skein-ot8k): a separate app. `:app` must never depend on these.
+    ":field:extrawork",
+    ":field:net",
+    ":field:app",
 )

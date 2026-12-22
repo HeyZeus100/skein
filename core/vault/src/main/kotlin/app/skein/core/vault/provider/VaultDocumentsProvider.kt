@@ -261,6 +261,9 @@ public class VaultDocumentsProvider internal constructor(
         /** Plan `E2.I6` "Produces: provider authority"; must match `android:authorities` in the app manifest. */
         public const val AUTHORITY: String = "app.skein.documents"
 
+        /** Appended to the application id to form the authority; `app.skein` + this == [AUTHORITY]. */
+        public const val AUTHORITY_SUFFIX: String = ".documents"
+
         /** Root icon when `ProviderInfo.applicationInfo.icon` is unavailable (the manifest's own app icon). */
         internal const val DEFAULT_ROOT_ICON_RES_ID: Int = android.R.drawable.sym_def_app_icon
 
@@ -280,7 +283,10 @@ public class VaultDocumentsProvider internal constructor(
 
         /** Tells DocumentsUI to re-query roots — call on lock/unlock transitions and after [install]. */
         public fun notifyRootsChanged(context: Context) {
-            context.contentResolver.notifyChange(DocumentsContract.buildRootsUri(AUTHORITY), null)
+            // `<applicationId>.documents`: [AUTHORITY] for Skein itself, and a distinct authority for a
+            // sibling app built from the same sources (skein-ot8k), which cannot share Skein's.
+            val authority = context.packageName + AUTHORITY_SUFFIX
+            context.contentResolver.notifyChange(DocumentsContract.buildRootsUri(authority), null)
         }
     }
 }
