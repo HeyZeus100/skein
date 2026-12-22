@@ -84,7 +84,10 @@ fun PrivacyAndSecuritySection(
 }
 
 @Composable
-fun KnowledgeAndSearchSection() {
+fun KnowledgeAndSearchSection(folderImport: FolderImportControls? = null) {
+    folderImport?.let { controls ->
+        SettingsSection(title = "Import") { FolderImportRows(controls) }
+    }
     SettingsSection(title = "Search") {
         SettingsInfoRow(
             label = "Notifications",
@@ -137,6 +140,7 @@ fun SettingsCategoryScreen(
     viewModel: SettingsViewModel,
     appVersion: String,
     modifier: Modifier = Modifier,
+    folderImport: FolderImportControls? = null,
 ) {
     when (category) {
         SettingsCategory.ABOUT -> AboutCategoryRoute(appVersion = appVersion, modifier = modifier)
@@ -160,7 +164,7 @@ fun SettingsCategoryScreen(
                             onReauthenticate = viewModel.reauthenticate,
                             onBuildRecoveryExport = viewModel.buildRecoveryExport,
                         )
-                    SettingsCategory.KNOWLEDGE_AND_SEARCH -> KnowledgeAndSearchSection()
+                    SettingsCategory.KNOWLEDGE_AND_SEARCH -> KnowledgeAndSearchSection(folderImport)
                     SettingsCategory.SPACES ->
                         SettingsInfoRow(label = "Spaces", value = "Coming soon")
                     SettingsCategory.ADVANCED ->
