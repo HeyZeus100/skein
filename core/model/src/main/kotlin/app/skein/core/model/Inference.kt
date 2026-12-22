@@ -348,6 +348,21 @@ interface InferenceEngine {
     suspend fun cancel()
 
     suspend fun unload()
+
+    /**
+     * Added additively by `skein-3lal`; the five methods above are unchanged.
+     *
+     * Loads whatever [ref] describes. The default is the safe one: a local
+     * file goes through [load] exactly as before, and a remote model is
+     * refused. Only an engine built to talk to a remote model overrides
+     * this, and no such engine exists in private Skein.
+     */
+    suspend fun load(ref: ModelRef): Result<Unit> =
+        when (ref) {
+            is ModelRef.LocalFile -> load(ref.model)
+            is ModelRef.Remote ->
+                Result.failure(InferenceException.InvalidModel("remote models are not supported by this engine"))
+        }
 }
 
 enum class EngineState { UNLOADED, LOADING, READY, GENERATING, ERROR }

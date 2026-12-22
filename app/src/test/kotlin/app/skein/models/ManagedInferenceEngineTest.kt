@@ -10,7 +10,9 @@ import app.skein.core.model.InferenceEngine
 import app.skein.core.model.InferenceException
 import app.skein.core.model.Model
 import app.skein.core.model.ModelFormat
+import app.skein.core.model.ModelRef
 import app.skein.core.model.Prompt
+import app.skein.core.model.RunsOn
 import app.skein.core.model.SamplingParams
 import app.skein.core.model.Token
 import app.skein.testing.FakeInferenceEngine
@@ -40,6 +42,35 @@ class ManagedInferenceEngineTest {
             companions = emptyMap(),
             importedAt = 0L,
         )
+
+    @Test
+    fun `private Skein's engine refuses a remote model and stays unloaded`() =
+        runTest {
+            val delegate = FakeInferenceEngine()
+            val managed = ManagedInferenceEngine(delegate) { model }
+            for (runsOn in listOf(RunsOn.MAC, RunsOn.CLOUD)) {
+                val remote = ModelRef.Remote("r", "R", "endpoint", "some-model", runsOn, contextLength = 4_096)
+
+                val result = managed.load(remote)
+
+                assertThat(result.exceptionOrNull()).isInstanceOf(InferenceException.InvalidModel::class.java)
+                assertThat(delegate.currentModel).isNull()
+                assertThat(managed.status.value.state).isEqualTo(EngineState.UNLOADED)
+            }
+        }
+
+    @Test
+    fun `a local model reference loads exactly as the model does`() =
+        runTest {
+            val delegate = FakeInferenceEngine()
+            val managed = ManagedInferenceEngine(delegate) { null }
+
+            assertThat(managed.load(ModelRef.LocalFile(model)).isSuccess).isTrue()
+
+            assertThat(delegate.currentModel).isEqualTo(model)
+            assertThat(managed.status.value.modelId).isEqualTo(model.id)
+            assertThat(managed.status.value.state).isEqualTo(EngineState.READY)
+        }
 
     @Test
     fun `preparing a Space model replaces the loaded default and survives a default change`() =

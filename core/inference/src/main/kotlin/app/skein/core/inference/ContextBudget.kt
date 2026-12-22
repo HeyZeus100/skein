@@ -27,6 +27,7 @@
 package app.skein.core.inference
 
 import app.skein.core.model.Model
+import app.skein.core.model.ModelRef
 import app.skein.core.model.TokenBudget
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,13 +57,16 @@ public class ContextBudget(
     private var activeContextLength = config.contextLengthCap
 
     /** Switch the content-count cache and cap together after a model has loaded. */
-    public suspend fun useModel(model: Model) {
+    public suspend fun useModel(model: Model): Unit = useModel(ModelRef.LocalFile(model))
+
+    /** As [useModel], for any model description; keyed on [ModelRef.identity] (a local file's sha256). */
+    public suspend fun useModel(ref: ModelRef) {
         mutex.withLock {
-            if (modelIdentity != model.sha256) {
+            if (modelIdentity != ref.identity) {
                 cache.clear()
-                modelIdentity = model.sha256
+                modelIdentity = ref.identity
             }
-            activeContextLength = minOf(model.contextLength, config.contextLengthCap)
+            activeContextLength = minOf(ref.contextLength, config.contextLengthCap)
         }
     }
 
