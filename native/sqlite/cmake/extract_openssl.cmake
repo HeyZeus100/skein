@@ -69,6 +69,18 @@ if(NOT EXISTS "${_stage}/${OPENSSL_ARCHIVE_ROOT}/Configure")
     "${OPENSSL_TARBALL} — the archive layout is not what we pinned.")
 endif()
 
-file(REMOVE_RECURSE "${OPENSSL_BUILD_DIR}")
-file(RENAME "${_stage}/${OPENSSL_ARCHIVE_ROOT}" "${OPENSSL_BUILD_DIR}")
+# Replace the directory's contents, never the directory itself: it is the
+# ExternalProject step's own working directory, and on macOS the next command
+# fails with "No such file or directory" if its cwd was deleted (skein-zkyn).
+# CMake's `*` glob also matches dotfiles.
+file(MAKE_DIRECTORY "${OPENSSL_BUILD_DIR}")
+file(GLOB _stale LIST_DIRECTORIES true "${OPENSSL_BUILD_DIR}/*")
+if(_stale)
+  file(REMOVE_RECURSE ${_stale})
+endif()
+file(GLOB _entries LIST_DIRECTORIES true
+  RELATIVE "${_stage}/${OPENSSL_ARCHIVE_ROOT}" "${_stage}/${OPENSSL_ARCHIVE_ROOT}/*")
+foreach(_entry IN LISTS _entries)
+  file(RENAME "${_stage}/${OPENSSL_ARCHIVE_ROOT}/${_entry}" "${OPENSSL_BUILD_DIR}/${_entry}")
+endforeach()
 file(REMOVE_RECURSE "${_stage}")
