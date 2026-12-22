@@ -46,7 +46,7 @@ object ExtraWorkParser {
             val quote = primitiveOrNull(name, members.getValue("quote"))?.let { text(name, it) }
             val grounded =
                 value == null ||
-                    (isGrounded(quote, normalisedNote) && (value !is Double || numberIsInQuote(value, quote)))
+                    (isGrounded(quote, normalisedNote) && (value !is Double || numberIsBacked(value, quote, note)))
             return SourcedField(value, quote, grounded)
         }
 
@@ -130,18 +130,27 @@ object ExtraWorkParser {
     }
 
     /**
-     * For an amount or hours the quote must also contain that number (sign
-     * ignored, so a credit of -450 is backed by "$450"). Without this, 1850
-     * "supported" by the quote "level 2" would count as grounded. A number
-     * written in words is therefore never grounded, and the person types it.
+     * For an amount or hours, that number (sign ignored, so a credit of -450
+     * is backed by "$450") must be a whole number in the quote AND a whole
+     * number in the note. Without the first, 1850 "supported" by the quote
+     * "level 2" would pass; without the second, 850 quoted as "850" out of
+     * "$1,850" would. A piece of a larger number, a fraction, or a number
+     * written in words is never backed, and the person types it instead.
      */
-    private fun numberIsInQuote(
+    private fun numberIsBacked(
         value: Double,
         quote: String?,
+        note: String,
     ): Boolean {
         val wanted = kotlin.math.abs(value)
-        return NUMBER_IN_TEXT.findAll(quote.orEmpty()).any { it.value.replace(",", "").toDoubleOrNull() == wanted }
+        return wanted in numbersIn(quote.orEmpty()) && wanted in numbersIn(note)
     }
+
+    private fun numbersIn(text: String): Set<Double> =
+        NUMBER_IN_TEXT
+            .findAll(text)
+            .mapNotNull { it.value.replace(",", "").toDoubleOrNull() }
+            .toSet()
 
     private fun normalise(text: String): String =
         buildString(text.length) {
@@ -161,7 +170,16 @@ object ExtraWorkParser {
     ) : IllegalArgumentException(message)
 
     private val MEMBERS = setOf("value", "quote")
-    private val NUMBER_IN_TEXT = Regex("""\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?""")
+
+    /**
+     * A standalone number: not glued to other digits, not part of a fraction
+     * or date (`1/2`, `11/9/2026`), and not the whole part of a mixed
+     * fraction (`2 1/2`). Leading-decimal forms such as `.5` count.
+     */
+    private val NUMBER_IN_TEXT =
+        Regex(
+            """(?<![\d.,/])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?![\d/]|[.,]\d|\s+\d+/\d)""",
+        )
     private val ISO_DATE = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
     private val JSON_NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
 }

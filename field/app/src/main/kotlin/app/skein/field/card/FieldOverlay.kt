@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -217,6 +219,7 @@ private fun CardFlow(card: FieldCard) {
                 onDiscard = { card.launch { controller.discard() } },
             )
         is CardState.Extracting -> {
+            KeepScreenOn()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
                 Text("Reading the note on your Mac. This can take a minute. Your note is already saved in the vault.")
@@ -242,6 +245,16 @@ private fun CardFlow(card: FieldCard) {
     }
 }
 
+/** A request can take a minute; a screen timeout would lock the vault and drop the answer. */
+@Composable
+private fun KeepScreenOn() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
 @Composable
 private fun Writing(
     state: CardState.Writing,
@@ -250,6 +263,10 @@ private fun Writing(
     onKeepForLater: () -> Unit,
     onDiscard: () -> Unit,
 ) {
+    if (!state.ready) {
+        Text(state.message ?: "Opening your note…")
+        return
+    }
     var confirmDiscard by remember { mutableStateOf(false) }
     // No rememberSaveable anywhere near this text: it must never enter the Activity's saved state.
     SecureTextField(

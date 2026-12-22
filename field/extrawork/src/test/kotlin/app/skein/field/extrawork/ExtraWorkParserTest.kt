@@ -170,4 +170,34 @@ class ExtraWorkParserTest {
         assertEquals(SourcedField(500.0, "$500", false), draft.amountUsd)
         assertEquals(listOf("amount_usd"), draft.ungrounded)
     }
+
+    @Test
+    fun `a number is backed only when it stands whole in both the quote and the note`() {
+        fun grounded(
+            field: String,
+            value: String,
+            quote: String,
+            text: String,
+        ): Boolean {
+            val draft = parse(output(field to """{"value":$value,"quote":"$quote"}"""), text).getOrThrow()
+            return (if (field == "amount_usd") draft.amountUsd else draft.laborHours).grounded
+        }
+
+        // Backed.
+        assertTrue(grounded("amount_usd", "1850", "\$1,850", "Quoted her \$1,850 and she said go."))
+        assertTrue(grounded("amount_usd", "1850", "\$1,850.00", "Total \$1,850.00."))
+        assertTrue(grounded("amount_usd", "-450", "Credit back \$450", "Cancel it. Credit back \$450."))
+        assertTrue(grounded("labor_hours", "2.5", "2.5 hrs", "Took 2.5 hrs today."))
+        assertTrue(grounded("labor_hours", "0.5", ".5 hours", "Only .5 hours on it."))
+        assertTrue(grounded("labor_hours", "6", "6 horas", "Son 6 horas de trabajo."))
+
+        // The quote is in the note, but the number is not what the note says.
+        assertFalse(grounded("amount_usd", "1850", "level 2", "Hallway on level 2. Quoted \$1,850."))
+        assertFalse(grounded("amount_usd", "850", "850", "Quoted her \$1,850 and she said go."))
+        assertFalse(grounded("amount_usd", "185", "185", "Quoted her 1850 and she said go."))
+        assertFalse(grounded("labor_hours", "5", "5 hours", "Only .5 hours on it."))
+        assertFalse(grounded("labor_hours", "2", "2", "Took 2 1/2 hrs today."))
+        assertFalse(grounded("amount_usd", "500", "five hundred bucks", "call me if its more than five hundred bucks."))
+        assertFalse(grounded("labor_hours", "9", "11/9/2026", "Requested by Owen Tate 11/9/2026."))
+    }
 }

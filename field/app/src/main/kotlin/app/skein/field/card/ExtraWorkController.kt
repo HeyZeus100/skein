@@ -11,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 
@@ -32,6 +34,8 @@ internal sealed interface CardState {
         val note: String = "",
         val message: String? = null,
         val saving: Boolean = false,
+        /** False until the vault has been asked for a note in progress; nothing can be typed before. */
+        val ready: Boolean = true,
     ) : CardState
 
     data class Extracting(
@@ -71,67 +75,87 @@ internal class ExtraWorkController(
     private val store: CardStore,
     private val today: () -> String = { LocalDate.now().toString() },
 ) {
-    private val _state = MutableStateFlow<CardState>(CardState.Writing())
+    private val _state = MutableStateFlow<CardState>(CardState.Writing(ready = false))
     val state: StateFlow<CardState> = _state.asStateFlow()
 
-    /** What the vault's draft currently holds, so unchanged text is not rewritten. */
-    private var persisted: String? = null
+    /**
+     * One vault operation at a time. Never held across the request to the Mac,
+     * so the save that runs while the vault is locking is never kept waiting.
+     */
+    private val vault = Mutex()
 
-    /** Brings back a note left in progress. Never overwrites text already typed. */
+    /** The model that produced the card on screen; fixed when it answers, whatever is configured later. */
+    private var extractedBy: String = ""
+
+    /**
+     * Asks the vault for a note left in progress. Until this has succeeded the
+     * card accepts no typing and writes nothing, so an unread draft can never
+     * be overwritten or cleared by an empty card.
+     */
     suspend fun restoreDraft() {
-        val saved = guarded { store.loadDraft() } ?: return
-        persisted = saved
-        val writing = _state.value as? CardState.Writing ?: return
-        if (writing.note.isEmpty() && !writing.saving) _state.value = writing.copy(note = saved)
+        vault.withLock {
+            val writing = _state.value as? CardState.Writing ?: return
+            if (writing.ready) return
+            _state.value =
+                try {
+                    writing.copy(note = store.loadDraft().orEmpty(), ready = true, message = null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    writing.copy(message = "Couldn't open the note in progress. Close the card and open it again.")
+                }
+        }
     }
 
     fun updateNote(text: String) {
         val writing = _state.value as? CardState.Writing ?: return
-        if (writing.saving || writing.note == text) return
+        if (!writing.ready || writing.saving || writing.note == text) return
         _state.value = writing.copy(note = text, message = null)
     }
 
-    /** Writes the note being typed to the vault. Safe to call often. */
+    /** Writes the note being typed to the vault. Safe to call often, and from the locking path. */
     suspend fun persistDraft() {
-        val writing = _state.value as? CardState.Writing ?: return
-        if (writing.saving) return
-        writeDraft(writing.note)
+        vault.withLock {
+            val writing = _state.value as? CardState.Writing ?: return
+            if (!writing.ready || writing.saving) return
+            writeDraft(writing.note)
+        }
     }
 
-    private suspend fun writeDraft(note: String): Boolean {
-        if (note == persisted) return true
-        val done =
-            guarded {
-                if (note.isBlank()) store.clearDraft() else store.saveDraft(note)
-                true
-            } ?: false
-        if (done) persisted = note
-        return done
-    }
+    /** Caller holds [vault]. Always asks the vault itself, so a draft changed elsewhere is never assumed. */
+    private suspend fun writeDraft(note: String): Boolean =
+        guarded {
+            if (note.isBlank()) store.clearDraft() else store.saveDraft(note)
+            true
+        } ?: false
 
     suspend fun extract() {
-        val writing = _state.value as? CardState.Writing ?: return
-        if (writing.saving) return
-        val note = writing.note
-        if (note.isBlank()) {
-            _state.value = writing.copy(message = "Type or paste the note first.")
-            return
-        }
-        if (note.length > MAX_NOTE_CHARS) {
-            _state.value = writing.copy(message = TOO_LONG)
-            return
-        }
-        val target =
-            extractor() ?: run {
-                _state.value = writing.copy(message = "Set up your Mac first.")
-                return
+        val (note, target) =
+            vault.withLock {
+                val writing = _state.value as? CardState.Writing ?: return
+                if (!writing.ready || writing.saving) return
+                val text = writing.note
+                if (text.isBlank()) {
+                    _state.value = writing.copy(message = "Type or paste the note first.")
+                    return
+                }
+                if (text.length > MAX_NOTE_CHARS) {
+                    _state.value = writing.copy(message = TOO_LONG)
+                    return
+                }
+                val configured =
+                    extractor() ?: run {
+                        _state.value = writing.copy(message = "Set up your Mac first.")
+                        return
+                    }
+                _state.value = CardState.Extracting(text)
+                if (!writeDraft(text)) {
+                    _state.value = CardState.Writing(text, NOT_SENT)
+                    return
+                }
+                text to configured
             }
-        _state.value = CardState.Extracting(note)
-        if (!writeDraft(note)) {
-            _state.value =
-                CardState.Writing(note, "Couldn't save the note to the vault, so it was not sent. Try again.")
-            return
-        }
+        val label = modelLabel()
         val writtenOn = today()
         val outcome =
             try {
@@ -150,7 +174,10 @@ internal class ExtraWorkController(
             when (outcome) {
                 is ExtractionOutcome.Success ->
                     ExtraWorkParser.parse(outcome.json, note, writtenOn).fold(
-                        onSuccess = { draft -> CardState.Review(draft, fieldsOf(draft)) },
+                        onSuccess = { draft ->
+                            extractedBy = label
+                            CardState.Review(draft, fieldsOf(draft))
+                        },
                         onFailure = { CardState.Writing(note, UNREADABLE) },
                     )
                 is ExtractionOutcome.Unreachable -> CardState.Writing(note, UNREACHABLE)
@@ -189,8 +216,7 @@ internal class ExtraWorkController(
         }
         val approved = buildApproved(review.draft, checked)
         _state.value = review.copy(fields = checked, saving = true, message = null)
-        val saved = guarded { store.saveRecord(approved.title(), approved.toMarkdown()) } != null
-        if (saved) persisted = null
+        val saved = vault.withLock { guarded { store.saveRecord(approved.title(), approved.toMarkdown()) } != null }
         _state.value =
             if (saved) {
                 CardState.Saved(approved.title(), extracted = true)
@@ -202,7 +228,7 @@ internal class ExtraWorkController(
     /** Saves the untouched note as its own dated note, to be turned into a card another time. */
     suspend fun keepForLater() {
         val writing = _state.value as? CardState.Writing ?: return
-        if (writing.saving || writing.note.isBlank()) return
+        if (!writing.ready || writing.saving || writing.note.isBlank()) return
         _state.value = writing.copy(saving = true, message = null)
         val title = "Extra work to extract, ${today()}"
         val body =
@@ -211,8 +237,7 @@ internal class ExtraWorkController(
                 append("## Original note\n\n")
                 writing.note.lines().forEach { append("> ").append(it).append('\n') }
             }
-        val saved = guarded { store.saveRecord(title, body) } != null
-        if (saved) persisted = null
+        val saved = vault.withLock { guarded { store.saveRecord(title, body) } != null }
         _state.value =
             if (saved) {
                 CardState.Saved(title, extracted = false)
@@ -226,8 +251,7 @@ internal class ExtraWorkController(
         val current = _state.value
         if ((current as? CardState.Writing)?.saving == true || (current as? CardState.Review)?.saving == true) return
         if (current is CardState.Extracting) return
-        val cleared = guarded { store.clearDraft() } != null
-        if (cleared) persisted = null
+        val cleared = vault.withLock { guarded { store.clearDraft() } != null }
         _state.value =
             if (cleared || current is CardState.Saved) {
                 CardState.Writing()
@@ -283,7 +307,7 @@ internal class ExtraWorkController(
             change = text(CHANGE),
             quotes = quotes,
             edited = byHand,
-            modelLabel = modelLabel(),
+            modelLabel = extractedBy.ifEmpty { modelLabel() },
             approvedOn = today(),
         )
     }
@@ -316,7 +340,14 @@ internal class ExtraWorkController(
         const val UNREACHABLE = "Couldn't reach your Mac. It may be asleep or off the private network. $KEPT"
         const val TOO_LONG = "This note is too long for one record (limit 6,000 characters). Shorten it or split it."
 
-        fun refused(status: Int) = "Your Mac answered with an error (HTTP $status). $KEPT"
+        const val NOT_SENT = "Couldn't save the note to the vault, so it was not sent. Try again."
+
+        fun refused(status: Int) =
+            if (status == 503) {
+                "Your Mac is still busy with an earlier request. Wait a minute. $KEPT"
+            } else {
+                "Your Mac answered with an error (HTTP $status). $KEPT"
+            }
 
         private val NUMBERS = setOf(AMOUNT_USD, LABOR_HOURS)
 
@@ -397,7 +428,7 @@ internal class ExtraWorkController(
 
         private fun normal(text: String): String = text.trim().replace(WHITESPACE, " ")
 
-        private val NUMBER = Regex("""(-?)\$?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)""")
+        private val NUMBER = Regex("""(-?)\$?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)""")
         private val WHITESPACE = Regex("""\s+""")
     }
 }

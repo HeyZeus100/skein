@@ -32,8 +32,12 @@ class ExtraWorkControllerTest {
         val records = mutableListOf<Pair<String, String>>()
         var failSaves = false
         var failDraft = false
+        var failLoad = false
 
-        override suspend fun loadDraft(): String? = draft
+        override suspend fun loadDraft(): String? {
+            if (failLoad) error("vault refused")
+            return draft
+        }
 
         override suspend fun saveDraft(note: String) {
             if (failDraft) error("vault refused: $note")
@@ -81,15 +85,17 @@ class ExtraWorkControllerTest {
         val store = FakeStore(log)
         val extractor = Recording(log, outcome)
         var configured = true
+        var label = "gemma4:26b on your Mac"
         val controller =
             ExtraWorkController(
                 extractor = { extractor.takeIf { configured } },
-                modelLabel = { "gemma4:26b on your Mac" },
+                modelLabel = { label },
                 store = store,
                 today = { "2026-11-03" },
             )
 
         suspend fun extract(text: String) {
+            controller.restoreDraft()
             controller.updateNote(text)
             controller.extract()
         }
@@ -325,24 +331,17 @@ class ExtraWorkControllerTest {
     fun `typing is written to the vault, restored into an empty card, and never over what was typed`() =
         runTest {
             val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.controller.restoreDraft()
 
             rig.controller.updateNote("half a no")
             rig.controller.persistDraft()
-            rig.controller.persistDraft()
 
             assertThat(rig.store.draft).isEqualTo("half a no")
-            assertThat(rig.log).containsExactly("draft")
 
             val reopened = Rig { ExtractionOutcome.Unreachable("x") }
             reopened.store.draft = "half a no"
             reopened.controller.restoreDraft()
             assertThat((reopened.controller.state.value as CardState.Writing).note).isEqualTo("half a no")
-
-            val typing = Rig { ExtractionOutcome.Unreachable("x") }
-            typing.store.draft = "old"
-            typing.controller.updateNote("new words")
-            typing.controller.restoreDraft()
-            assertThat((typing.controller.state.value as CardState.Writing).note).isEqualTo("new words")
         }
 
     @Test
@@ -357,6 +356,7 @@ class ExtraWorkControllerTest {
             assertThat(rig.store.draft).isNull()
             assertThat((rig.controller.state.value as CardState.Writing).note).isEmpty()
 
+            rig.controller.restoreDraft()
             rig.controller.updateNote("x")
             rig.controller.persistDraft()
             rig.controller.updateNote("")
@@ -379,11 +379,94 @@ class ExtraWorkControllerTest {
         }
 
     @Test
+    fun `until the saved note has been read, the card takes no typing and never clears or overwrites it`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.store.draft = "yesterday's note"
+
+            rig.controller.updateNote("typed too early")
+            rig.controller.persistDraft()
+            rig.controller.extract()
+            rig.controller.keepForLater()
+
+            assertThat(rig.store.draft).isEqualTo("yesterday's note")
+            assertThat(rig.log).isEmpty()
+            assertThat((rig.controller.state.value as CardState.Writing).ready).isFalse()
+
+            rig.controller.restoreDraft()
+
+            val writing = rig.controller.state.value as CardState.Writing
+            assertThat(writing.ready).isTrue()
+            assertThat(writing.note).isEqualTo("yesterday's note")
+        }
+
+    @Test
+    fun `a draft that cannot be read is reported and left alone`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.store.draft = "yesterday's note"
+            rig.store.failLoad = true
+
+            rig.controller.restoreDraft()
+            rig.controller.updateNote("x")
+            rig.controller.persistDraft()
+
+            val writing = rig.controller.state.value as CardState.Writing
+            assertThat(writing.ready).isFalse()
+            assertThat(writing.message).isNotNull()
+            assertThat(rig.store.draft).isEqualTo("yesterday's note")
+        }
+
+    @Test
+    fun `a draft removed elsewhere is written again before the note is sent`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Unreachable("x"))
+            rig.controller.restoreDraft()
+            rig.controller.updateNote(note)
+            rig.controller.persistDraft()
+            rig.store.draft = null
+            rig.log.clear()
+
+            rig.controller.extract()
+
+            assertThat(rig.log).containsExactly("draft", "send").inOrder()
+            assertThat(rig.store.draft).isEqualTo(note)
+        }
+
+    @Test
+    fun `the record names the model that answered, even if the Mac setting changes during review`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.extract(note)
+            rig.label = "other-model on your Mac"
+
+            rig.controller.approve()
+
+            assertThat(
+                rig.store.records
+                    .single()
+                    .second,
+            ).contains("gemma4:26b on your Mac")
+            assertThat(
+                rig.store.records
+                    .single()
+                    .second,
+            ).doesNotContain("other-model")
+        }
+
+    @Test
+    fun `a busy Mac is explained`() {
+        assertThat(ExtraWorkController.refused(503)).contains("busy")
+        assertThat(ExtraWorkController.refused(500)).contains("HTTP 500")
+    }
+
+    @Test
     fun `typed numbers accept a dollar sign and proper thousands commas, and nothing ambiguous`() {
         assertThat(ExtraWorkController.parseNumber("\$1,850.50")).isEqualTo(1850.5)
         assertThat(ExtraWorkController.parseNumber("-450")).isEqualTo(-450.0)
         assertThat(ExtraWorkController.parseNumber("-\$450")).isEqualTo(-450.0)
         assertThat(ExtraWorkController.parseNumber("1234567")).isEqualTo(1234567.0)
+        assertThat(ExtraWorkController.parseNumber(".5")).isEqualTo(0.5)
         for (bad in listOf("1.850,00", "12,50", "1 2", "1,2345", "1e9", "NaN", "12 hours", "", "\$")) {
             assertThat(ExtraWorkController.parseNumber(bad)).isNull()
         }
