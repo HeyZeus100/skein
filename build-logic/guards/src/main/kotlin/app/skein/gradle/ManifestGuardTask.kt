@@ -60,6 +60,12 @@ abstract class ManifestGuardTask : DefaultTask() {
                 "Google Play Services."
         }
 
+        // Two apps signed with one key and sharing a user id share a sandbox: Skein would gain
+        // Skein Field's network access and Field could read Skein's vault. Never, in either app.
+        if (rawText.contains("sharedUserId")) {
+            violations += "GUARD VIOLATION: 'sharedUserId' found in the merged manifest for variant " +
+                "'$variant' (${manifestFile.path}). Skein and Skein Field must never share a sandbox."
+        }
         violations += checkIsolatedServices(manifestFile, variant)
 
         if (violations.isNotEmpty()) {

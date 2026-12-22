@@ -17,6 +17,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     id("app.skein.guard.manifest")
     id("app.skein.guard.dependency")
+    // Keeps network APIs out of Field's app and card code; `:field:net` is the only place for them.
+    id("app.skein.guard.network")
 }
 
 val skeinMain = rootProject.file("app/src/main")

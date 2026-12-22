@@ -49,6 +49,11 @@ class DependencyGuardPlugin : Plugin<Project> {
                 resolvedProjectPaths.set(resolvedProjectsProvider)
             }
             aggregate.configure { dependsOn(task) }
+            // `devDebugRuntimeClasspath` guards `packageDevDebug`: no APK without it passing.
+            if (!configurationName.contains("Test")) {
+                val variant = configurationName.removeSuffix("RuntimeClasspath").replaceFirstChar(Char::uppercaseChar)
+                project.tasks.matching { it.name == "package$variant" }.configureEach { dependsOn(task) }
+            }
         }
     }
 

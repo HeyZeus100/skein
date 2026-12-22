@@ -47,7 +47,7 @@ data class ApprovedExtraWork(
             )
         val rows =
             fields.mapNotNull { (name, label, value) ->
-                value?.let { "- **$label:** ${oneLine(it)}${if (name in edited) " (edited)" else ""}" }
+                value?.let { "- **$label:** ${oneLine(it)}${if (name in edited) " (entered by hand)" else ""}" }
             }
         val sources =
             fields.mapNotNull { (name, label, _) ->
@@ -68,7 +68,7 @@ data class ApprovedExtraWork(
         return blocks.joinToString("\n\n", postfix = "\n")
     }
 
-    private companion object {
+    companion object {
         const val MAX_TITLE_LENGTH = 80
 
         /** Keeps a value on its own line, so it cannot start a heading or list of its own. */
@@ -86,31 +86,3 @@ data class ApprovedExtraWork(
             if (hours.isFinite()) BigDecimal.valueOf(hours).stripTrailingZeros().toPlainString() else hours.toString()
     }
 }
-
-/** Approves every extracted value unchanged. Quotes that are not in the note are not carried over. */
-fun ExtraWorkDraft.approveAsIs(
-    modelLabel: String,
-    approvedOn: String,
-): ApprovedExtraWork =
-    ApprovedExtraWork(
-        note = note,
-        writtenOn = writtenOn,
-        requestedBy = requestedBy.value,
-        approvedBy = approvedBy.value,
-        relayedBy = relayedBy.value,
-        requestedDate = requestedDate.value,
-        location = location.value,
-        amountUsd = amountUsd.value,
-        laborHours = laborHours.value,
-        change = change.value,
-        quotes =
-            buildMap {
-                for ((name, field) in fieldsByName()) {
-                    val quote = field.quote
-                    if (field.value != null && field.grounded && quote != null) put(name, quote)
-                }
-            },
-        edited = emptySet(),
-        modelLabel = modelLabel,
-        approvedOn = approvedOn,
-    )

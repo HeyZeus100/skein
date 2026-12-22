@@ -208,4 +208,17 @@ class ManifestGuardTaskTest {
         assertTrue(ManifestGuardTask.FIELD_APP_ALLOWED_PERMISSIONS == setOf("android.permission.INTERNET"))
         assertTrue(ManifestGuardTask.FIELD_APP_PATH == ":field:app")
     }
+
+    @Test
+    fun `refuses a shared user id, for Skein and for Skein Field alike`() {
+        val shared = cleanManifest().replace("package=\"app.skein\"", "package=\"app.skein\" android:sharedUserId=\"app.skein.shared\"")
+        for (allowed in listOf(emptySet(), ManifestGuardTask.FIELD_APP_ALLOWED_PERMISSIONS)) {
+            val task = taskFor(manifestFile("shared.xml", shared))
+            task.allowedPermissions.set(allowed)
+
+            val error = runCatching { task.checkManifest() }.exceptionOrNull()
+                ?: throw AssertionError("expected a GradleException for sharedUserId")
+            assertTrue(error.message!!.contains("sharedUserId"))
+        }
+    }
 }

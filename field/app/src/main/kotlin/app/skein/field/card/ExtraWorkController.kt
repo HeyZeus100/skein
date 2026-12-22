@@ -7,6 +7,7 @@ import app.skein.field.extrawork.ExtraWorkPrompt
 import app.skein.field.extrawork.SourcedField
 import app.skein.field.net.ExtractionOutcome
 import app.skein.field.net.Extractor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,11 +28,10 @@ internal data class CardField(
 )
 
 internal sealed interface CardState {
-    /** Typing the note. [canKeepForLater] is set after the Mac could not be reached. */
     data class Writing(
         val note: String = "",
         val message: String? = null,
-        val canKeepForLater: Boolean = false,
+        val saving: Boolean = false,
     ) : CardState
 
     data class Extracting(
@@ -56,45 +56,96 @@ internal sealed interface CardState {
  * tested on the JVM.
  *
  * Rules it enforces:
- *  - exactly one [extractor]; a failure is reported, never retried elsewhere;
- *  - nothing is saved until the person approves;
+ *  - the note is written to the vault BEFORE it is sent anywhere, and stays
+ *    there until a record or a keep-for-later note replaces it, so no failure
+ *    after that point can lose it;
+ *  - exactly one extractor is asked, once; a failure is reported, never
+ *    retried elsewhere;
+ *  - nothing is saved as a record until the person approves;
  *  - a value whose quote is not in the note starts empty and must be typed in
- *    by the person to be kept;
- *  - if the Mac cannot be reached the note is never lost: it stays on screen
- *    and can be saved as-is for later.
+ *    by the person to be kept, and is then marked as entered by hand.
  */
 internal class ExtraWorkController(
-    private val extractor: Extractor,
-    private val modelLabel: String,
-    private val saveNote: suspend (title: String, bodyMd: String) -> Unit,
+    private val extractor: () -> Extractor?,
+    private val modelLabel: () -> String,
+    private val store: CardStore,
     private val today: () -> String = { LocalDate.now().toString() },
 ) {
     private val _state = MutableStateFlow<CardState>(CardState.Writing())
     val state: StateFlow<CardState> = _state.asStateFlow()
 
-    fun startOver() {
-        _state.value = CardState.Writing()
+    /** What the vault's draft currently holds, so unchanged text is not rewritten. */
+    private var persisted: String? = null
+
+    /** Brings back a note left in progress. Never overwrites text already typed. */
+    suspend fun restoreDraft() {
+        val saved = guarded { store.loadDraft() } ?: return
+        persisted = saved
+        val writing = _state.value as? CardState.Writing ?: return
+        if (writing.note.isEmpty() && !writing.saving) _state.value = writing.copy(note = saved)
     }
 
-    fun backToNote() {
-        val review = _state.value as? CardState.Review ?: return
-        _state.value = CardState.Writing(note = review.draft.note)
+    fun updateNote(text: String) {
+        val writing = _state.value as? CardState.Writing ?: return
+        if (writing.saving || writing.note == text) return
+        _state.value = writing.copy(note = text, message = null)
     }
 
-    suspend fun extract(note: String) {
-        if (_state.value !is CardState.Writing) return
+    /** Writes the note being typed to the vault. Safe to call often. */
+    suspend fun persistDraft() {
+        val writing = _state.value as? CardState.Writing ?: return
+        if (writing.saving) return
+        writeDraft(writing.note)
+    }
+
+    private suspend fun writeDraft(note: String): Boolean {
+        if (note == persisted) return true
+        val done =
+            guarded {
+                if (note.isBlank()) store.clearDraft() else store.saveDraft(note)
+                true
+            } ?: false
+        if (done) persisted = note
+        return done
+    }
+
+    suspend fun extract() {
+        val writing = _state.value as? CardState.Writing ?: return
+        if (writing.saving) return
+        val note = writing.note
         if (note.isBlank()) {
-            _state.value = CardState.Writing(note, "Type or paste the note first.")
+            _state.value = writing.copy(message = "Type or paste the note first.")
             return
         }
+        if (note.length > MAX_NOTE_CHARS) {
+            _state.value = writing.copy(message = TOO_LONG)
+            return
+        }
+        val target =
+            extractor() ?: run {
+                _state.value = writing.copy(message = "Set up your Mac first.")
+                return
+            }
         _state.value = CardState.Extracting(note)
+        if (!writeDraft(note)) {
+            _state.value =
+                CardState.Writing(note, "Couldn't save the note to the vault, so it was not sent. Try again.")
+            return
+        }
         val writtenOn = today()
         val outcome =
-            extractor.extract(
-                ExtraWorkPrompt.SYSTEM,
-                ExtraWorkPrompt.user(note, writtenOn),
-                ExtraWorkPrompt.SCHEMA_JSON,
-            )
+            try {
+                target.extract(
+                    ExtraWorkPrompt.SYSTEM,
+                    ExtraWorkPrompt.user(note, writtenOn),
+                    ExtraWorkPrompt.SCHEMA_JSON,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Whatever went wrong, its message could quote the note; it is dropped.
+                ExtractionOutcome.Unreachable("unexpected failure")
+            }
         _state.value =
             when (outcome) {
                 is ExtractionOutcome.Success ->
@@ -102,14 +153,16 @@ internal class ExtraWorkController(
                         onSuccess = { draft -> CardState.Review(draft, fieldsOf(draft)) },
                         onFailure = { CardState.Writing(note, UNREADABLE) },
                     )
-                is ExtractionOutcome.Unreachable -> CardState.Writing(note, UNREACHABLE, canKeepForLater = true)
-                is ExtractionOutcome.Refused ->
-                    CardState.Writing(
-                        note,
-                        "Your Mac answered with an error (HTTP ${outcome.httpStatus}). $NOTHING_SAVED",
-                    )
+                is ExtractionOutcome.Unreachable -> CardState.Writing(note, UNREACHABLE)
+                is ExtractionOutcome.Refused -> CardState.Writing(note, refused(outcome.httpStatus))
                 is ExtractionOutcome.Malformed -> CardState.Writing(note, UNREADABLE)
             }
+    }
+
+    fun backToNote() {
+        val review = _state.value as? CardState.Review ?: return
+        if (review.saving) return
+        _state.value = CardState.Writing(note = review.draft.note)
     }
 
     fun edit(
@@ -134,43 +187,64 @@ internal class ExtraWorkController(
             _state.value = review.copy(fields = checked, message = "Fix the highlighted fields first.")
             return
         }
-        val approved = approvedFrom(review.draft, checked)
+        val approved = buildApproved(review.draft, checked)
         _state.value = review.copy(fields = checked, saving = true, message = null)
+        val saved = guarded { store.saveRecord(approved.title(), approved.toMarkdown()) } != null
+        if (saved) persisted = null
         _state.value =
-            try {
-                saveNote(approved.title(), approved.toMarkdown())
+            if (saved) {
                 CardState.Saved(approved.title(), extracted = true)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
+            } else {
                 review.copy(fields = checked, saving = false, message = "Couldn't save the record. Try again.")
             }
     }
 
-    /** Saves the untouched note so it can be turned into a card once the Mac is reachable. */
+    /** Saves the untouched note as its own dated note, to be turned into a card another time. */
     suspend fun keepForLater() {
         val writing = _state.value as? CardState.Writing ?: return
-        if (!writing.canKeepForLater || writing.note.isBlank()) return
+        if (writing.saving || writing.note.isBlank()) return
+        _state.value = writing.copy(saving = true, message = null)
         val title = "Extra work to extract, ${today()}"
         val body =
             buildString {
-                append("This note has not been turned into an extra-work record yet: ")
-                append("the Mac could not be reached when it was written.\n\n")
+                append("This note has not been turned into an extra-work record yet.\n\n")
                 append("## Original note\n\n")
                 writing.note.lines().forEach { append("> ").append(it).append('\n') }
             }
+        val saved = guarded { store.saveRecord(title, body) } != null
+        if (saved) persisted = null
         _state.value =
-            try {
-                saveNote(title, body)
+            if (saved) {
                 CardState.Saved(title, extracted = false)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                writing.copy(message = "Couldn't save the note. It is still here; try again.")
+            } else {
+                writing.copy(saving = false, message = "Couldn't save the note. It is still here; try again.")
             }
     }
 
-    private fun approvedFrom(
+    /** Throws away the note in progress, in memory and in the vault. The screen asks first. */
+    suspend fun discard() {
+        val current = _state.value
+        if ((current as? CardState.Writing)?.saving == true || (current as? CardState.Review)?.saving == true) return
+        if (current is CardState.Extracting) return
+        val cleared = guarded { store.clearDraft() } != null
+        if (cleared) persisted = null
+        _state.value =
+            if (cleared || current is CardState.Saved) {
+                CardState.Writing()
+            } else {
+                CardState.Writing(
+                    (current as? CardState.Writing)?.note.orEmpty(),
+                    "Couldn't clear the note. Try again.",
+                )
+            }
+    }
+
+    /** After a save: a fresh card. The draft is already gone. */
+    fun startNew() {
+        if (_state.value is CardState.Saved) _state.value = CardState.Writing()
+    }
+
+    internal fun buildApproved(
         draft: ExtraWorkDraft,
         fields: List<CardField>,
     ): ApprovedExtraWork {
@@ -184,12 +258,17 @@ internal class ExtraWorkController(
                 .ifEmpty { null }
 
         fun number(name: String): Double? = text(name)?.let(::parseNumber)
-        val edited = fields.filter { normal(it.text) != normal(it.suggested.orEmpty()) }.map { it.name }.toSet()
+        // "By hand" covers both a changed value and one the note never backed up.
+        val byHand =
+            fields
+                .filter { it.text.isNotBlank() && (!it.grounded || normal(it.text) != normal(it.suggested.orEmpty())) }
+                .map { it.name }
+                .toSet()
         // A quote is only evidence for the value the model gave. Once the
         // person changes the value, the quote no longer vouches for it.
         val quotes =
             fields
-                .filter { it.grounded && it.quote != null && it.name !in edited && it.text.isNotBlank() }
+                .filter { it.grounded && it.quote != null && it.name !in byHand && it.text.isNotBlank() }
                 .associate { it.name to it.quote!! }
         return ApprovedExtraWork(
             note = draft.note,
@@ -203,11 +282,21 @@ internal class ExtraWorkController(
             laborHours = number(LABOR_HOURS),
             change = text(CHANGE),
             quotes = quotes,
-            edited = edited,
-            modelLabel = modelLabel,
+            edited = byHand,
+            modelLabel = modelLabel(),
             approvedOn = today(),
         )
     }
+
+    /** Runs a vault call; any failure but cancellation becomes null, with its message dropped. */
+    private suspend fun <T : Any> guarded(block: suspend () -> T?): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     internal companion object {
         const val REQUESTED_BY = "requested_by"
@@ -219,11 +308,15 @@ internal class ExtraWorkController(
         const val LABOR_HOURS = "labor_hours"
         const val CHANGE = "change"
 
-        const val NOTHING_SAVED = "Nothing was saved."
-        const val UNREADABLE = "The model's answer could not be read. $NOTHING_SAVED Try again."
-        const val UNREACHABLE =
-            "Couldn't reach your Mac. It may be asleep or off the private network. " +
-                "Your note is still here. Try again, or keep it for later."
+        /** Keeps the note, the prompt and the answer inside the 4,096-token window the Mac model is given. */
+        const val MAX_NOTE_CHARS = 6_000
+
+        private const val KEPT = "Your note is saved in the vault and still here. Try again, or keep it for later."
+        const val UNREADABLE = "The model's answer could not be read. $KEPT"
+        const val UNREACHABLE = "Couldn't reach your Mac. It may be asleep or off the private network. $KEPT"
+        const val TOO_LONG = "This note is too long for one record (limit 6,000 characters). Shorten it or split it."
+
+        fun refused(status: Int) = "Your Mac answered with an error (HTTP $status). $KEPT"
 
         private val NUMBERS = setOf(AMOUNT_USD, LABOR_HOURS)
 
@@ -276,16 +369,27 @@ internal class ExtraWorkController(
             }
         }
 
-        /** A number the person typed: `$` and thousands commas are accepted from a human, never from the model. */
+        /**
+         * A number the person typed. A leading `$` and properly placed
+         * thousands commas are accepted; anything ambiguous (`1.850,00`,
+         * `12,50`, `1 2`) is refused, never guessed at.
+         */
         fun parseNumber(text: String): Double? {
-            val cleaned =
-                text
-                    .trim()
-                    .replace(",", "")
-                    .replace("$", "")
-                    .replace(" ", "")
-            if (!NUMBER.matches(cleaned)) return null
-            return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val match = NUMBER.matchEntire(text.trim()) ?: return null
+            val sign = if (match.groupValues[1].isEmpty()) 1.0 else -1.0
+            val digits = match.groupValues[2].replace(",", "")
+            return digits.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it * sign }
+        }
+
+        /** How a typed number will be saved, shown beside the field before approval. */
+        fun reading(field: CardField): String? {
+            if (field.name !in NUMBERS) return null
+            val value = parseNumber(field.text) ?: return null
+            return if (field.name == AMOUNT_USD) {
+                "Will be saved as ${ApprovedExtraWork.formatUsd(value)}."
+            } else {
+                "Will be saved as ${ApprovedExtraWork.formatHours(value)} hours."
+            }
         }
 
         fun plainNumber(value: Double): String =
@@ -293,7 +397,7 @@ internal class ExtraWorkController(
 
         private fun normal(text: String): String = text.trim().replace(WHITESPACE, " ")
 
-        private val NUMBER = Regex("""-?\d+(\.\d+)?""")
+        private val NUMBER = Regex("""(-?)\$?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)""")
         private val WHITESPACE = Regex("""\s+""")
     }
 }

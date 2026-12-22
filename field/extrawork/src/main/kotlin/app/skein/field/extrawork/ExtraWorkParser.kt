@@ -44,7 +44,10 @@ object ExtraWorkParser {
             if (members.keys != MEMBERS) invalid("$name must have exactly value and quote")
             val value = primitiveOrNull(name, members.getValue("value"))?.let { convert(name, it) }
             val quote = primitiveOrNull(name, members.getValue("quote"))?.let { text(name, it) }
-            return SourcedField(value, quote, value == null || isGrounded(quote, normalisedNote))
+            val grounded =
+                value == null ||
+                    (isGrounded(quote, normalisedNote) && (value !is Double || numberIsInQuote(value, quote)))
+            return SourcedField(value, quote, grounded)
         }
 
         return ExtraWorkDraft(
@@ -126,6 +129,20 @@ object ExtraWorkParser {
         return normalisedQuote.isNotEmpty() && normalisedQuote in normalisedNote
     }
 
+    /**
+     * For an amount or hours the quote must also contain that number (sign
+     * ignored, so a credit of -450 is backed by "$450"). Without this, 1850
+     * "supported" by the quote "level 2" would count as grounded. A number
+     * written in words is therefore never grounded, and the person types it.
+     */
+    private fun numberIsInQuote(
+        value: Double,
+        quote: String?,
+    ): Boolean {
+        val wanted = kotlin.math.abs(value)
+        return NUMBER_IN_TEXT.findAll(quote.orEmpty()).any { it.value.replace(",", "").toDoubleOrNull() == wanted }
+    }
+
     private fun normalise(text: String): String =
         buildString(text.length) {
             for (char in text) {
@@ -144,6 +161,7 @@ object ExtraWorkParser {
     ) : IllegalArgumentException(message)
 
     private val MEMBERS = setOf("value", "quote")
+    private val NUMBER_IN_TEXT = Regex("""\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?""")
     private val ISO_DATE = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
     private val JSON_NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
 }

@@ -44,6 +44,9 @@ class ManifestGuardPlugin : Plugin<Project> {
                 )
             }
             aggregate.configure { dependsOn(variantTask) }
+            // No APK for this variant, and so no install, unless its manifest passes.
+            val packaging = "package${variant.name.replaceFirstChar(Char::uppercaseChar)}"
+            project.tasks.matching { it.name == packaging }.configureEach { dependsOn(variantTask) }
         }
 
         project.tasks.matching { it.name == "check" }.configureEach { dependsOn(aggregate) }

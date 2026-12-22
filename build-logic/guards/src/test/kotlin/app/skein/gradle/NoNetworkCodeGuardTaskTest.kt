@@ -61,6 +61,9 @@ class NoNetworkCodeGuardTaskTest {
                 "import java.net.http.HttpClient",
                 "import javax.net.ssl.HttpsURLConnection",
                 "import java.nio.channels.SocketChannel",
+                "import java.nio.channels.AsynchronousSocketChannel",
+                "import android.app.DownloadManager",
+                "val fd = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_STREAM, 0)",
                 "import okhttp3.OkHttpClient",
                 "import retrofit2.Retrofit",
                 "import io.ktor.client.HttpClient",
@@ -82,5 +85,9 @@ class NoNetworkCodeGuardTaskTest {
 
         assertTrue(failure!!.contains("Leak.kt:3"))
         assertFalse(NoNetworkCodeGuardPlugin.SCANNED_ROOTS.any { it == "field" || it.startsWith("field/") })
+        assertFalse("field/net" in NoNetworkCodeGuardPlugin.FIELD_SCANNED_ROOTS)
+        assertTrue(NoNetworkCodeGuardPlugin.APK_PACKAGING.matches("packageDevDebug"))
+        assertTrue(NoNetworkCodeGuardPlugin.APK_PACKAGING.matches("packageFossRelease"))
+        assertFalse(NoNetworkCodeGuardPlugin.APK_PACKAGING.matches("packageDebugResources"))
     }
 }

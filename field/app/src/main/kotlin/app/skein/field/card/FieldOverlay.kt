@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,7 +28,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,13 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.skein.core.designsystem.components.LocalSkeinWindowActive
-import app.skein.core.model.DocumentKind
-import app.skein.core.model.DocumentTitles
-import app.skein.core.model.NewDocument
+import app.skein.feature.shell.input.SecureTextField
 import app.skein.field.net.MacEndpoint
-import app.skein.field.net.OllamaChatClient
 import app.skein.vault.VaultSession
-import kotlinx.coroutines.launch
 import java.net.URI
 
 internal object FieldTestTags {
@@ -79,6 +74,7 @@ internal fun FieldOverlay(session: VaultSession) {
     }
     if (open) {
         Dialog(
+            // Back closes the card without discarding: the note in progress is in the vault.
             onDismissRequest = { open = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
         ) {
@@ -95,9 +91,13 @@ private fun ExtraWorkScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(context) { MacEndpointStore(context.applicationContext) }
-    var endpoint by remember { mutableStateOf(store.load()) }
+    val card = remember(session) { FieldCards.forSession(session, context) }
+    var endpoint by remember(card) { mutableStateOf(card.endpoints.load()) }
     var changingMac by remember { mutableStateOf(false) }
+    val close = {
+        card.flush()
+        onClose()
+    }
 
     Column(
         modifier =
@@ -112,14 +112,15 @@ private fun ExtraWorkScreen(
         Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Extra work record", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                TextButton(onClick = onClose) { Text("Close") }
+                // Closing never discards: the note in progress stays in the vault and comes back.
+                TextButton(onClick = close) { Text("Close") }
             }
             val current = endpoint
             if (current == null || changingMac) {
                 MacSetup(
                     current = current,
                     onSave = {
-                        store.save(it)
+                        card.endpoints.save(it)
                         endpoint = it
                         changingMac = false
                     },
@@ -127,8 +128,9 @@ private fun ExtraWorkScreen(
                 )
             } else {
                 WhereItRuns(current, onChange = { changingMac = true })
-                CardFlow(session, current)
             }
+            // Always composed, and backed by the session's card, so changing the Mac never drops the note.
+            if (current != null && !changingMac) CardFlow(card)
         }
     }
 }
@@ -158,8 +160,8 @@ private fun MacSetup(
     onSave: (MacEndpoint) -> Unit,
     onCancel: (() -> Unit)?,
 ) {
-    var url by rememberSaveable { mutableStateOf(current?.baseUrl ?: "https://") }
-    var model by rememberSaveable { mutableStateOf(current?.model ?: DEFAULT_MODEL) }
+    var url by remember { mutableStateOf(current?.baseUrl ?: "https://") }
+    var model by remember { mutableStateOf(current?.model ?: DEFAULT_MODEL) }
     var error by remember { mutableStateOf<String?>(null) }
     Text("Your Mac", style = MaterialTheme.typography.titleMedium)
     Text(
@@ -167,7 +169,7 @@ private fun MacSetup(
             "Field sends notes only to this address.",
         style = MaterialTheme.typography.bodyMedium,
     )
-    OutlinedTextField(
+    SecureTextField(
         value = url,
         onValueChange = {
             url = it
@@ -177,7 +179,7 @@ private fun MacSetup(
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
-    OutlinedTextField(
+    SecureTextField(
         value = model,
         onValueChange = {
             model = it
@@ -202,44 +204,32 @@ private fun MacSetup(
 }
 
 @Composable
-private fun CardFlow(
-    session: VaultSession,
-    endpoint: MacEndpoint,
-) {
-    val scope = rememberCoroutineScope()
-    val controller =
-        remember(session, endpoint) {
-            ExtraWorkController(
-                extractor = OllamaChatClient(endpoint),
-                modelLabel = "${endpoint.model} on your Mac",
-                saveNote = { title, body ->
-                    session.repository.createDocument(
-                        NewDocument(
-                            kind = DocumentKind.NOTE,
-                            title = DocumentTitles.normalize(title.take(DocumentTitles.MAX_LENGTH)),
-                            bodyMd = body,
-                        ),
-                    )
-                },
-            )
-        }
+private fun CardFlow(card: FieldCard) {
+    val controller = card.controller
     val state by controller.state.collectAsState()
     when (val s = state) {
         is CardState.Writing ->
-            Writing(s, onExtract = { scope.launch { controller.extract(it) } }) {
-                scope.launch { controller.keepForLater() }
-            }
+            Writing(
+                state = s,
+                onNote = card::noteChanged,
+                onExtract = { card.launch { controller.extract() } },
+                onKeepForLater = { card.launch { controller.keepForLater() } },
+                onDiscard = { card.launch { controller.discard() } },
+            )
         is CardState.Extracting -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
-                Text("Reading the note on your Mac. This can take a minute.")
+                Text("Reading the note on your Mac. This can take a minute. Your note is already saved in the vault.")
             }
         }
         is CardState.Review ->
             Review(
                 state = s,
-                onEdit = controller::edit,
-                onApprove = { scope.launch { controller.approve() } },
+                onEdit = { name, text ->
+                    card.touched()
+                    controller.edit(name, text)
+                },
+                onApprove = { card.launch { controller.approve() } },
                 onBack = controller::backToNote,
             )
         is CardState.Saved -> {
@@ -247,7 +237,7 @@ private fun CardFlow(
                 if (s.extracted) "Saved to your notes as “${s.title}”." else "Note kept for later as “${s.title}”.",
                 style = MaterialTheme.typography.bodyLarge,
             )
-            Button(onClick = controller::startOver) { Text("New record") }
+            Button(onClick = controller::startNew) { Text("New record") }
         }
     }
 }
@@ -255,15 +245,19 @@ private fun CardFlow(
 @Composable
 private fun Writing(
     state: CardState.Writing,
-    onExtract: (String) -> Unit,
+    onNote: (String) -> Unit,
+    onExtract: () -> Unit,
     onKeepForLater: () -> Unit,
+    onDiscard: () -> Unit,
 ) {
-    var note by rememberSaveable(state.note) { mutableStateOf(state.note) }
-    OutlinedTextField(
-        value = note,
-        onValueChange = { note = it },
+    var confirmDiscard by remember { mutableStateOf(false) }
+    // No rememberSaveable anywhere near this text: it must never enter the Activity's saved state.
+    SecureTextField(
+        value = state.note,
+        onValueChange = onNote,
         label = { Text("Jobsite note") },
         placeholder = { Text("Type or paste what was said: who asked, what changed, where, any price or hours.") },
+        minLines = 6,
         modifier =
             Modifier
                 .fillMaxWidth()
@@ -272,13 +266,31 @@ private fun Writing(
     )
     state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { onExtract(note) }, modifier = Modifier.testTag(FieldTestTags.EXTRACT)) {
-            Text(if (state.canKeepForLater) "Try again" else "Make the record")
+        Button(onClick = onExtract, enabled = !state.saving, modifier = Modifier.testTag(FieldTestTags.EXTRACT)) {
+            Text("Make the record")
         }
-        // Keeps exactly the note that was sent; editing it clears this option until the next attempt.
-        if (state.canKeepForLater && note == state.note) {
-            OutlinedButton(onClick = onKeepForLater) { Text("Keep note for later") }
+        if (state.note.isNotBlank()) {
+            OutlinedButton(onClick = onKeepForLater, enabled = !state.saving) {
+                Text(if (state.saving) "Saving…" else "Keep note for later")
+            }
+            TextButton(onClick = { confirmDiscard = true }, enabled = !state.saving) { Text("Discard") }
         }
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard this note?") },
+            text = { Text("The note will be deleted. This can't be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscard = false
+                        onDiscard()
+                    },
+                ) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep") } },
+        )
     }
 }
 
@@ -295,20 +307,20 @@ private fun Review(
     )
     state.fields.forEach { field ->
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            OutlinedTextField(
+            SecureTextField(
                 value = field.text,
                 onValueChange = { onEdit(field.name, it) },
                 label = { Text(field.label) },
                 isError = field.error != null,
-                enabled = !state.saving,
                 modifier = Modifier.fillMaxWidth(),
             )
+            val flagged = field.suggested != null && !field.grounded
             val caption =
                 when {
                     field.error != null -> field.error
                     field.suggested == null -> "Not stated in the note."
-                    !field.grounded ->
-                        "The model suggested “${field.suggested}” but no matching words were found in the note. " +
+                    flagged ->
+                        "The model suggested “${field.suggested}” but the note doesn't back it up in so many words. " +
                             "Type it in only if it is right."
                     else -> "From the note: “${field.quote}”"
                 }
@@ -316,12 +328,15 @@ private fun Review(
                 caption,
                 style = MaterialTheme.typography.bodySmall,
                 color =
-                    if (field.error != null || (field.suggested != null && !field.grounded)) {
+                    if (field.error != null || flagged) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
             )
+            ExtraWorkController.reading(field)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
     Text("Original note", style = MaterialTheme.typography.titleSmall)

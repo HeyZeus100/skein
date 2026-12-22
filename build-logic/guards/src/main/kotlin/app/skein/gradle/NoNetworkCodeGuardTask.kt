@@ -14,6 +14,10 @@ import java.io.File
  * literals are blanked first (the same scrubber the logging guard uses), so
  * prose that mentions an API does not trip it and an import or a
  * fully-qualified use always does.
+ *
+ * Known limits: code inside a string template (a `\${}` expression),
+ * reflection and native code are not seen. The manifest guard is the barrier
+ * that holds regardless: without INTERNET the OS hands the app no sockets.
  */
 abstract class NoNetworkCodeGuardTask : DefaultTask() {
     @get:InputFiles
@@ -58,7 +62,9 @@ abstract class NoNetworkCodeGuardTask : DefaultTask() {
                 "java.net.http" to Regex("""\bjava\.net\.http\b"""),
                 "javax.net" to Regex("""\bjavax\.net\b"""),
                 "java.nio socket channel" to
-                    Regex("""\bjava\.nio\.channels\.(?:SocketChannel|ServerSocketChannel|DatagramChannel|\*)"""),
+                    Regex(
+                        """\bjava\.nio\.channels\.(?:(?:Asynchronous)?(?:Server)?SocketChannel|DatagramChannel|\*)""",
+                    ),
                 "okhttp3" to Regex("""\bokhttp3\b"""),
                 "okio socket" to Regex("""\bokio\.(?:Socket|Okio\.socket)\b"""),
                 "retrofit2" to Regex("""\bretrofit2\b"""),
@@ -68,6 +74,8 @@ abstract class NoNetworkCodeGuardTask : DefaultTask() {
                 "android network stack" to
                     Regex("""\bandroid\.net\.(?:ConnectivityManager|Network|NetworkRequest|LocalSocket|TrafficStats)\b"""),
                 "android.webkit" to Regex("""\bandroid\.webkit\.(?:WebView|WebViewClient|CookieManager)\b"""),
+                "android.app.DownloadManager" to Regex("""\bandroid\.app\.DownloadManager\b"""),
+                "android.system.Os socket" to Regex("""\bOs\.(?:socket|connect|bind)\s*\("""),
                 "openConnection()" to Regex("""\.openConnection\s*\("""),
                 "toURL()" to Regex("""\.toURL\s*\("""),
             )

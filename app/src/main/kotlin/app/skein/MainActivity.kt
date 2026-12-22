@@ -227,14 +227,14 @@ class MainActivity : FragmentActivity() {
             setTaskDescription(
                 ActivityManager.TaskDescription
                     .Builder()
-                    .setLabel(getString(R.string.app_name))
+                    .setLabel(applicationInfo.loadLabel(packageManager).toString())
                     .build(),
             )
             // skein-xtov.24.7 (SECURITY_REVIEW_D7.md M5a): no Recents snapshot of
             // the pre-lock screen, whatever the FLAG_SECURE setting says.
             setRecentsScreenshotEnabled(false)
         } else {
-            setTaskDescription(ActivityManager.TaskDescription(getString(R.string.app_name)))
+            setTaskDescription(ActivityManager.TaskDescription(applicationInfo.loadLabel(packageManager).toString()))
         }
 
         // Apply synchronously on the very first frame so there is never a

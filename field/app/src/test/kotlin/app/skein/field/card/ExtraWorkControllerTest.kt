@@ -24,17 +24,42 @@ class ExtraWorkControllerTest {
          "amount_usd":$amount,"labor_hours":${field(null, null)},"change":${field("\"level 5 finish\"", "level 5")}}
         """.trimIndent()
 
-    private class Saved {
-        val notes = mutableListOf<Pair<String, String>>()
-        var fail = false
-        val save: suspend (String, String) -> Unit = { title, body ->
-            if (fail) error("disk full")
-            notes += title to body
+    /** An in-memory vault that records the order things happened in. */
+    private class FakeStore(
+        private val log: MutableList<String>,
+    ) : CardStore {
+        var draft: String? = null
+        val records = mutableListOf<Pair<String, String>>()
+        var failSaves = false
+        var failDraft = false
+
+        override suspend fun loadDraft(): String? = draft
+
+        override suspend fun saveDraft(note: String) {
+            if (failDraft) error("vault refused: $note")
+            draft = note
+            log += "draft"
+        }
+
+        override suspend fun clearDraft() {
+            draft = null
+            log += "clear"
+        }
+
+        override suspend fun saveRecord(
+            title: String,
+            bodyMd: String,
+        ) {
+            if (failSaves) error("disk full: $bodyMd")
+            records += title to bodyMd
+            draft = null
+            log += "record"
         }
     }
 
     private class Recording(
-        private val outcome: ExtractionOutcome,
+        private val log: MutableList<String>,
+        private val outcome: () -> ExtractionOutcome,
     ) : Extractor {
         val calls = mutableListOf<Triple<String, String, String>>()
 
@@ -44,191 +69,327 @@ class ExtraWorkControllerTest {
             schemaJson: String,
         ): ExtractionOutcome {
             calls += Triple(system, user, schemaJson)
-            return outcome
+            log += "send"
+            return outcome()
         }
     }
 
-    private fun controller(
-        outcome: ExtractionOutcome,
-        saved: Saved = Saved(),
-    ): Triple<ExtraWorkController, Recording, Saved> {
-        val extractor = Recording(outcome)
-        val controller = ExtraWorkController(extractor, "gemma4:26b on your Mac", saved.save) { "2026-11-03" }
-        return Triple(controller, extractor, saved)
+    private class Rig(
+        outcome: () -> ExtractionOutcome,
+    ) {
+        val log = mutableListOf<String>()
+        val store = FakeStore(log)
+        val extractor = Recording(log, outcome)
+        var configured = true
+        val controller =
+            ExtraWorkController(
+                extractor = { extractor.takeIf { configured } },
+                modelLabel = { "gemma4:26b on your Mac" },
+                store = store,
+                today = { "2026-11-03" },
+            )
+
+        suspend fun extract(text: String) {
+            controller.updateNote(text)
+            controller.extract()
+        }
     }
+
+    private fun rig(outcome: ExtractionOutcome) = Rig { outcome }
 
     private fun CardState.field(name: String) = (this as CardState.Review).fields.single { it.name == name }
 
     @Test
-    fun `nothing is saved until the person approves, and the saved record carries the note and its sources`() =
+    fun `the note is in the vault before it is sent, and only approval turns it into a record`() =
         runTest {
-            val (controller, extractor, saved) = controller(ExtractionOutcome.Success(modelJson()))
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
 
-            controller.extract(note)
+            rig.extract(note)
 
-            assertThat(extractor.calls).hasSize(1)
-            assertThat(extractor.calls.single().second).contains(note)
-            assertThat(controller.state.value).isInstanceOf(CardState.Review::class.java)
+            assertThat(rig.log).containsExactly("draft", "send").inOrder()
             assertThat(
-                controller.state.value
+                rig.extractor.calls
+                    .single()
+                    .second,
+            ).contains(note)
+            assertThat(rig.store.draft).isEqualTo(note)
+            assertThat(
+                rig.controller.state.value
                     .field("amount_usd")
                     .text,
             ).isEqualTo("1850")
-            assertThat(saved.notes).isEmpty()
+            assertThat(rig.store.records).isEmpty()
 
-            controller.approve()
+            rig.controller.approve()
 
-            assertThat(controller.state.value).isInstanceOf(CardState.Saved::class.java)
-            val body = saved.notes.single().second
+            assertThat(rig.controller.state.value).isInstanceOf(CardState.Saved::class.java)
+            assertThat(rig.store.draft).isNull()
+            val body =
+                rig.store.records
+                    .single()
+                    .second
             assertThat(body).contains("Dana Whitlock")
             assertThat(body).contains("gemma4:26b on your Mac")
             note.lines().forEach { assertThat(body).contains(it) }
         }
 
     @Test
+    fun `if the vault cannot take the note it is not sent`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.store.failDraft = true
+
+            rig.extract(note)
+
+            assertThat(rig.extractor.calls).isEmpty()
+            val writing = rig.controller.state.value as CardState.Writing
+            assertThat(writing.note).isEqualTo(note)
+            assertThat(writing.message).doesNotContain("Dana")
+        }
+
+    @Test
     fun `a value the note does not back up starts empty and is left out unless the person types it`() =
         runTest {
-            val invented = field("9999", "\$9,999")
-            val (controller, _, saved) = controller(ExtractionOutcome.Success(modelJson(amount = invented)))
+            val rig = rig(ExtractionOutcome.Success(modelJson(amount = field("9999", "\$9,999"))))
 
-            controller.extract(note)
+            rig.extract(note)
 
-            val amount = controller.state.value.field("amount_usd")
+            val amount =
+                rig.controller.state.value
+                    .field("amount_usd")
             assertThat(amount.grounded).isFalse()
             assertThat(amount.suggested).isEqualTo("9999")
             assertThat(amount.text).isEmpty()
 
-            controller.approve()
+            rig.controller.approve()
 
-            assertThat(saved.notes.single().second).doesNotContain("9,999")
-            assertThat(saved.notes.single().second).doesNotContain("9999")
+            assertThat(
+                rig.store.records
+                    .single()
+                    .second,
+            ).doesNotContain("9,999")
+            assertThat(
+                rig.store.records
+                    .single()
+                    .second,
+            ).doesNotContain("9999")
         }
 
     @Test
-    fun `an edited value is saved as typed and its old quote is not offered as its source`() =
+    fun `a number whose quote is in the note but does not contain it is not backed up`() =
         runTest {
-            val (controller, _, saved) = controller(ExtractionOutcome.Success(modelJson()))
-            controller.extract(note)
+            val rig = rig(ExtractionOutcome.Success(modelJson(amount = field("1850", "level 2"))))
 
-            controller.edit("requested_by", "Dana W.")
-            controller.approve()
+            rig.extract(note)
 
-            val body = saved.notes.single().second
-            assertThat(body).contains("Dana W.")
-            assertThat(body).contains("(edited)")
+            assertThat(
+                rig.controller.state.value
+                    .field("amount_usd")
+                    .grounded,
+            ).isFalse()
+            assertThat(
+                rig.controller.state.value
+                    .field("amount_usd")
+                    .text,
+            ).isEmpty()
+        }
+
+    @Test
+    fun `an unbacked value typed in by the person is saved, marked as entered by hand, with no source`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson(amount = field("9999", "\$9,999"))))
+            rig.extract(note)
+
+            rig.controller.edit("amount_usd", "9999")
+            val review = rig.controller.state.value as CardState.Review
+            val approved = rig.controller.buildApproved(review.draft, review.fields)
+
+            assertThat(approved.amountUsd).isEqualTo(9999.0)
+            assertThat(approved.edited).contains("amount_usd")
+            assertThat(approved.quotes).doesNotContainKey("amount_usd")
+        }
+
+    @Test
+    fun `an edited value is saved as typed, marked, and its old quote is no longer its source`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.extract(note)
+
+            rig.controller.edit("requested_by", "Dana W.")
+            val review = rig.controller.state.value as CardState.Review
+            val approved = rig.controller.buildApproved(review.draft, review.fields)
+
+            assertThat(approved.requestedBy).isEqualTo("Dana W.")
+            assertThat(approved.edited).containsExactly("requested_by")
+            assertThat(approved.quotes).doesNotContainKey("requested_by")
+            assertThat(approved.quotes).containsKey("amount_usd")
+            assertThat(approved.toMarkdown()).contains("Dana W. (entered by hand)")
         }
 
     @Test
     fun `a bad number or date blocks the save and says which field`() =
         runTest {
-            val (controller, _, saved) = controller(ExtractionOutcome.Success(modelJson()))
-            controller.extract(note)
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.extract(note)
 
-            controller.edit("amount_usd", "about two grand")
-            controller.edit("requested_date", "last Tuesday")
-            controller.approve()
+            rig.controller.edit("amount_usd", "about two grand")
+            rig.controller.edit("requested_date", "last Tuesday")
+            rig.controller.approve()
 
-            assertThat(saved.notes).isEmpty()
+            assertThat(rig.store.records).isEmpty()
             assertThat(
-                controller.state.value
+                rig.controller.state.value
                     .field("amount_usd")
                     .error,
             ).isNotNull()
             assertThat(
-                controller.state.value
+                rig.controller.state.value
                     .field("requested_date")
                     .error,
             ).isNotNull()
 
-            controller.edit("amount_usd", "\$2,000")
-            controller.edit("requested_date", "2026-11-03")
-            controller.approve()
+            rig.controller.edit("amount_usd", "\$2,000")
+            rig.controller.edit("requested_date", "2026-11-03")
+            rig.controller.approve()
 
-            assertThat(saved.notes).hasSize(1)
+            assertThat(rig.store.records).hasSize(1)
         }
 
     @Test
-    fun `when the Mac cannot be reached the note stays and can be kept for later, with no second attempt`() =
-        runTest {
-            val (controller, extractor, saved) = controller(ExtractionOutcome.Unreachable("timeout"))
-
-            controller.extract(note)
-
-            val writing = controller.state.value as CardState.Writing
-            assertThat(writing.note).isEqualTo(note)
-            assertThat(writing.canKeepForLater).isTrue()
-            assertThat(extractor.calls).hasSize(1)
-            assertThat(saved.notes).isEmpty()
-
-            controller.keepForLater()
-
-            assertThat((controller.state.value as CardState.Saved).extracted).isFalse()
-            val (title, body) = saved.notes.single()
-            assertThat(title).contains("to extract")
-            note.lines().forEach { assertThat(body).contains(it) }
-        }
-
-    @Test
-    fun `an error status or an unreadable answer keeps the note, saves nothing and offers no keep-for-later`() =
+    fun `every kind of failure keeps the note in the vault and on screen, with one attempt and keep-for-later`() =
         runTest {
             val outcomes =
                 listOf(
-                    ExtractionOutcome.Refused(500),
+                    ExtractionOutcome.Unreachable("timeout"),
+                    ExtractionOutcome.Refused(502),
                     ExtractionOutcome.Malformed("not json"),
                     ExtractionOutcome.Success("{not json"),
                     ExtractionOutcome.Success("""{"requested_by":"Dana"}"""),
                 )
             for (outcome in outcomes) {
-                val (controller, _, saved) = controller(outcome)
+                val rig = rig(outcome)
 
-                controller.extract(note)
+                rig.extract(note)
 
-                val writing = controller.state.value as CardState.Writing
+                val writing = rig.controller.state.value as CardState.Writing
                 assertThat(writing.note).isEqualTo(note)
                 assertThat(writing.message).isNotNull()
-                assertThat(writing.canKeepForLater).isFalse()
-                controller.keepForLater()
-                assertThat(saved.notes).isEmpty()
+                assertThat(rig.store.draft).isEqualTo(note)
+                assertThat(rig.extractor.calls).hasSize(1)
+                assertThat(rig.store.records).isEmpty()
+
+                rig.controller.keepForLater()
+
+                assertThat((rig.controller.state.value as CardState.Saved).extracted).isFalse()
+                val (title, body) = rig.store.records.single()
+                assertThat(title).contains("to extract")
+                note.lines().forEach { assertThat(body).contains(it) }
+                assertThat(rig.store.draft).isNull()
             }
         }
 
     @Test
-    fun `a failed save keeps the card on screen so it can be retried`() =
+    fun `an exception from the connection is a failure like any other and its text is not shown`() =
         runTest {
-            val saved = Saved().apply { fail = true }
-            val (controller, _, _) = controller(ExtractionOutcome.Success(modelJson()), saved)
-            controller.extract(note)
+            val rig = Rig { throw IllegalStateException("boom: $note") }
 
-            controller.approve()
+            rig.extract(note)
 
-            val review = controller.state.value as CardState.Review
+            val writing = rig.controller.state.value as CardState.Writing
+            assertThat(writing.note).isEqualTo(note)
+            assertThat(writing.message).doesNotContain("boom")
+            assertThat(rig.store.draft).isEqualTo(note)
+        }
+
+    @Test
+    fun `a failed save keeps the card on screen so it can be retried, and the draft stays`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.store.failSaves = true
+            rig.extract(note)
+
+            rig.controller.approve()
+
+            val review = rig.controller.state.value as CardState.Review
             assertThat(review.saving).isFalse()
-            assertThat(review.message).isNotNull()
+            assertThat(review.message).doesNotContain("Dana")
+            assertThat(rig.store.draft).isEqualTo(note)
 
-            saved.fail = false
-            controller.approve()
+            rig.store.failSaves = false
+            rig.controller.approve()
 
-            assertThat(saved.notes).hasSize(1)
+            assertThat(rig.store.records).hasSize(1)
         }
 
     @Test
-    fun `a blank note is never sent`() =
+    fun `typing is written to the vault, restored into an empty card, and never over what was typed`() =
         runTest {
-            val (controller, extractor, _) = controller(ExtractionOutcome.Success(modelJson()))
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
 
-            controller.extract("   ")
+            rig.controller.updateNote("half a no")
+            rig.controller.persistDraft()
+            rig.controller.persistDraft()
 
-            assertThat(extractor.calls).isEmpty()
+            assertThat(rig.store.draft).isEqualTo("half a no")
+            assertThat(rig.log).containsExactly("draft")
+
+            val reopened = Rig { ExtractionOutcome.Unreachable("x") }
+            reopened.store.draft = "half a no"
+            reopened.controller.restoreDraft()
+            assertThat((reopened.controller.state.value as CardState.Writing).note).isEqualTo("half a no")
+
+            val typing = Rig { ExtractionOutcome.Unreachable("x") }
+            typing.store.draft = "old"
+            typing.controller.updateNote("new words")
+            typing.controller.restoreDraft()
+            assertThat((typing.controller.state.value as CardState.Writing).note).isEqualTo("new words")
         }
 
     @Test
-    fun `typed numbers accept a dollar sign and commas, and nothing vaguer`() {
+    fun `discarding clears the vault draft, and clearing the text clears it too`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Unreachable("x"))
+            rig.extract(note)
+            assertThat(rig.store.draft).isEqualTo(note)
+
+            rig.controller.discard()
+
+            assertThat(rig.store.draft).isNull()
+            assertThat((rig.controller.state.value as CardState.Writing).note).isEmpty()
+
+            rig.controller.updateNote("x")
+            rig.controller.persistDraft()
+            rig.controller.updateNote("")
+            rig.controller.persistDraft()
+            assertThat(rig.store.draft).isNull()
+        }
+
+    @Test
+    fun `a blank or over-long note, or a missing Mac, sends nothing`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+
+            rig.extract("   ")
+            rig.extract("x".repeat(ExtraWorkController.MAX_NOTE_CHARS + 1))
+            rig.configured = false
+            rig.extract(note)
+
+            assertThat(rig.extractor.calls).isEmpty()
+            assertThat((rig.controller.state.value as CardState.Writing).message).contains("Mac")
+        }
+
+    @Test
+    fun `typed numbers accept a dollar sign and proper thousands commas, and nothing ambiguous`() {
         assertThat(ExtraWorkController.parseNumber("\$1,850.50")).isEqualTo(1850.5)
         assertThat(ExtraWorkController.parseNumber("-450")).isEqualTo(-450.0)
-        assertThat(ExtraWorkController.parseNumber("1e9")).isNull()
-        assertThat(ExtraWorkController.parseNumber("NaN")).isNull()
-        assertThat(ExtraWorkController.parseNumber("12 hours")).isNull()
+        assertThat(ExtraWorkController.parseNumber("-\$450")).isEqualTo(-450.0)
+        assertThat(ExtraWorkController.parseNumber("1234567")).isEqualTo(1234567.0)
+        for (bad in listOf("1.850,00", "12,50", "1 2", "1,2345", "1e9", "NaN", "12 hours", "", "\$")) {
+            assertThat(ExtraWorkController.parseNumber(bad)).isNull()
+        }
         assertThat(ExtraWorkController.plainNumber(1850.0)).isEqualTo("1850")
         assertThat(ExtraWorkController.plainNumber(2.5)).isEqualTo("2.5")
+        val amount = CardField("amount_usd", "Amount", "1850", null, true, "1,850")
+        assertThat(ExtraWorkController.reading(amount)).contains("\$1,850.00")
     }
 }

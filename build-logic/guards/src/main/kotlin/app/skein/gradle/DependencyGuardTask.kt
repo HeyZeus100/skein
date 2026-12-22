@@ -55,6 +55,17 @@ abstract class DependencyGuardTask : DefaultTask() {
                         "GUARD VIOLATION: Skein Field module '$path' resolved on classpath '$configuration' " +
                             "of '$module'. Private Skein must not depend on network-capable Field code."
                     }
+            // Test classpaths carry tools (Robolectric and friends) that never ship.
+            if (!configuration.contains("Test")) {
+                violations +=
+                    resolvedGroups.get()
+                        .filter { group -> NETWORK_GROUPS.any { group == it || group.startsWith("$it.") } }
+                        .sorted()
+                        .map { group ->
+                            "GUARD VIOLATION: network library group '$group' resolved on classpath " +
+                                "'$configuration' of '$module'. Private Skein ships no network code."
+                        }
+            }
         }
 
         if (violations.isNotEmpty()) {
@@ -64,6 +75,14 @@ abstract class DependencyGuardTask : DefaultTask() {
 
     companion object {
         const val FIELD_PREFIX = ":field:"
+
+        val NETWORK_GROUPS = listOf(
+            "com.squareup.okhttp3",
+            "com.squareup.retrofit2",
+            "io.ktor",
+            "org.apache.httpcomponents",
+            "com.android.volley",
+        )
 
         val BANNED_GROUPS = listOf(
             "com.google.android.gms",

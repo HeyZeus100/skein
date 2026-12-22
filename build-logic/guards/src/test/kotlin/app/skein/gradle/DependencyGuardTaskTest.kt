@@ -50,6 +50,26 @@ class DependencyGuardTaskTest {
     }
 
     @Test
+    fun `fails when private Skein ships a network library, but not for a test-only classpath or for Field`() {
+        fun task(
+            module: String,
+            configuration: String,
+        ): DependencyGuardTask {
+            val task = taskWithGroups(setOf("androidx.core", "com.squareup.okhttp3"))
+            task.configurationName.set(configuration)
+            task.modulePath.set(module)
+            task.resolvedProjectPaths.set(setOf(module))
+            return task
+        }
+
+        val error = runCatching { task(":app", "devReleaseRuntimeClasspath").checkDependencies() }.exceptionOrNull()
+            ?: throw AssertionError("expected a GradleException for okhttp3 on :app")
+        assertTrue(error.message!!.contains("com.squareup.okhttp3"))
+        task(":app", "devDebugUnitTestRuntimeClasspath").checkDependencies()
+        task(":field:app", "devReleaseRuntimeClasspath").checkDependencies()
+    }
+
+    @Test
     fun `passes when private Skein's app resolves only shared modules`() {
         taskWithProjects(":app", setOf(":app", ":core:model", ":feature:chat")).checkDependencies()
     }

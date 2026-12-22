@@ -51,7 +51,7 @@ class ApprovedExtraWorkTest {
             |- **Approved by:** Lena Ortiz
             |- **Relayed by:** Rosa
             |- **Requested on:** 2026-11-05
-            |- **Location:** office 12 (edited)
+            |- **Location:** office 12 (entered by hand)
             |- **Amount:** $1,850.00
             |- **Labor hours:** 2.5
             |- **Change:** move door
@@ -138,32 +138,5 @@ class ApprovedExtraWorkTest {
         assertTrue(title.length <= 80)
         assertFalse('\n' in title)
         assertEquals("Extra work: lobby", sparse.copy(change = " ", location = "lobby").title())
-    }
-
-    @Test
-    fun `approving as is keeps values but only grounded quotes`() {
-        val none = SourcedField<String>(null, null, true)
-        val draft =
-            ExtraWorkDraft(
-                note = "Ken asked.",
-                writtenOn = "2026-11-06",
-                requestedBy = SourcedField("Ken", "Ken asked", true),
-                approvedBy = none,
-                relayedBy = none,
-                requestedDate = none,
-                location = SourcedField(null, "stray", true),
-                amountUsd = SourcedField(500.0, "$500", false),
-                laborHours = SourcedField(null, null, true),
-                change = none,
-            )
-
-        val expected =
-            sparse.copy(
-                note = "Ken asked.",
-                requestedBy = "Ken",
-                amountUsd = 500.0,
-                quotes = mapOf("requested_by" to "Ken asked"),
-            )
-        assertEquals(expected, draft.approveAsIs("gemma4:26b on your Mac", "2026-11-07"))
     }
 }
