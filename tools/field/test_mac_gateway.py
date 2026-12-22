@@ -7,7 +7,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mac_gateway  # noqa: E402
@@ -33,7 +33,7 @@ class FakeOllama(BaseHTTPRequestHandler):
 class GatewayTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.ollama = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        cls.ollama = mac_gateway.LoopbackServer(("127.0.0.1", 0), FakeOllama)
         threading.Thread(target=cls.ollama.serve_forever, daemon=True).start()
         cls.lines = []
         cls.gateway = mac_gateway.serve(0, "http://127.0.0.1:%d" % cls.ollama.server_port, ["gemma4:26b"], log=cls.lines.append)

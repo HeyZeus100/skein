@@ -15,6 +15,7 @@ Standard library only. Run:  mac_gateway.py --model gemma4:26b
 """
 import argparse
 import json
+import socketserver
 import sys
 import time
 import urllib.error
@@ -23,6 +24,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_REQUEST = 256 * 1024
 MAX_RESPONSE = 1024 * 1024
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer without the reverse-DNS lookup of its own address.
+
+    The stock server_bind calls socket.getfqdn, which on a Mac using Tailscale's
+    DNS can block for half a minute before the port even starts listening.
+    """
+
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
 
 
 def make_handler(upstream, models, timeout, log):
@@ -90,9 +106,7 @@ def make_handler(upstream, models, timeout, log):
 
 
 def serve(port, upstream, models, timeout=300, log=lambda line: print(line, flush=True)):
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(upstream, frozenset(models), timeout, log))
-    server.daemon_threads = True
-    return server
+    return LoopbackServer(("127.0.0.1", port), make_handler(upstream, frozenset(models), timeout, log))
 
 
 def main():
