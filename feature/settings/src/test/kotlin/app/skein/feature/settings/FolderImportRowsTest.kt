@@ -33,7 +33,6 @@ class FolderImportRowsTest {
                     if (folderImport) {
                         FolderImportControls(
                             status = status,
-                            spaceName = "BuildOS",
                             onChooseFolder = { taps += "choose" },
                             onCancel = { taps += "cancel" },
                             onDismissResult = { taps += "dismiss" },
@@ -47,10 +46,10 @@ class FolderImportRowsTest {
     }
 
     @Test
-    fun `idle offers the folder picker and names the Space the notes will land in`() {
+    fun `idle offers the folder picker and says the notes go into a new Space`() {
         show()
 
-        compose.onNodeWithText("BuildOS", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("new Space named after the folder", substring = true).assertIsDisplayed()
         compose.onNodeWithTag(FolderImportTestTags.CHOOSE).performClick()
 
         assertEquals(listOf("choose"), taps)

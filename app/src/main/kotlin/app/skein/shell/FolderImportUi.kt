@@ -1,10 +1,15 @@
 // skein-u838 — connects Settings' "Import a folder…" row to the process-scoped
 // `FolderImportJob` (skein-a0mm). The system folder picker returns a tree URI;
-// the job reads it and imports every Markdown/text file into the Space that
-// was current when the folder was chosen.
+// the job reads it and imports every Markdown/text file into a Space named
+// after the folder, created here if it does not exist yet, so an imported
+// collection never mixes with the notes already in the vault. Choosing the
+// same folder again continues into the same Space.
 
 package app.skein.shell
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -12,22 +17,25 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import app.skein.SkeinApplication
 import app.skein.core.model.PersonaId
+import app.skein.core.model.PersonaService
 import app.skein.feature.settings.FolderImportControls
 import app.skein.feature.settings.FolderImportStatus
 import app.skein.transfer.FolderImportOutcome
 import app.skein.transfer.FolderImportState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /** `null` when this process has no [SkeinApplication] (a preview), which hides the row. */
 @Composable
-internal fun rememberFolderImportControls(
-    spaceId: PersonaId?,
-    spaceName: String,
-): FolderImportControls? {
+internal fun rememberFolderImportControls(personas: PersonaService): FolderImportControls? {
     val app = LocalContext.current.applicationContext as? SkeinApplication ?: return null
+    val scope = rememberCoroutineScope()
     val job = remember(app) { app.vault.folderImport }
     val state by job.state.collectAsState()
     var dismissed by remember { mutableStateOf<FolderImportState?>(null) }
@@ -36,7 +44,17 @@ internal fun rememberFolderImportControls(
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
                 dismissed = null
-                refused = !job.start(uri, spaceId)
+                scope.launch {
+                    refused =
+                        try {
+                            val space = spaceForFolder(personas, folderName(app.contentResolver, uri))
+                            !job.start(uri, space)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            true
+                        }
+                }
             }
         }
     val status =
@@ -47,7 +65,6 @@ internal fun rememberFolderImportControls(
         }
     return FolderImportControls(
         status = status,
-        spaceName = spaceName,
         onChooseFolder = {
             refused = false
             picker.launch(null)
@@ -59,6 +76,40 @@ internal fun rememberFolderImportControls(
         },
     )
 }
+
+/** The Space for an imported folder: the one already carrying its name, else a new one. */
+internal suspend fun spaceForFolder(
+    personas: PersonaService,
+    folderName: String?,
+): PersonaId {
+    val name =
+        folderName
+            ?.replace(LINE_BREAKS, " ")
+            ?.trim()
+            ?.take(MAX_SPACE_NAME)
+            ?.trim()
+            .takeUnless { it.isNullOrEmpty() } ?: DEFAULT_SPACE_NAME
+    val existing = personas.observeAll().first().firstOrNull { it.name == name }
+    return (existing ?: personas.create(name = name, systemPrompt = null, defaultModel = null)).id
+}
+
+/** The picked folder's own name, or null when the provider will not say. */
+internal fun folderName(
+    resolver: ContentResolver,
+    treeUri: Uri,
+): String? =
+    try {
+        val folder = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+        resolver.query(folder, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { rows ->
+            if (rows.moveToFirst()) rows.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+private const val DEFAULT_SPACE_NAME = "Imported folder"
+private const val MAX_SPACE_NAME = 60
+private val LINE_BREAKS = Regex("[\\r\\n\\t]+")
 
 internal fun folderImportStatus(state: FolderImportState): FolderImportStatus =
     when (state) {

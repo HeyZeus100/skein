@@ -182,13 +182,7 @@ internal fun NavShell(
         )
     val graph = remember(session) { GraphEntryDeps(session.repository, session.indexStore) }
     val modelsDeps = rememberModelsEntryDeps(models, shell, modelVersion) { modelRevision.intValue++ }
-    val spaces = rememberSpaces(personas, shell)
-    val currentSpace = spaces.firstOrNull { it.isSelected }
-    val folderImport =
-        rememberFolderImportControls(
-            spaceId = currentSpace?.id ?: defaultSpaceId,
-            spaceName = currentSpace?.name ?: "your notes",
-        )
+    val folderImport = rememberFolderImportControls(personas)
     val settings =
         remember(settingsViewModel, folderImport) {
             SettingsEntryDeps(
@@ -205,7 +199,7 @@ internal fun NavShell(
         modifier = modifier,
         onNavigationReady = onNavigationReady,
         history = history,
-        spaces = spaces,
+        spaces = rememberSpaces(personas, shell),
         search = remember(session) { vaultSearch(session.repository) },
         overlay = { DocumentDeleteUi(deletions.coordinator) },
         detailPlaceholder = { destination ->

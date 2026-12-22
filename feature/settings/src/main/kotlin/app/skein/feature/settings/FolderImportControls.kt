@@ -38,8 +38,6 @@ sealed interface FolderImportStatus {
 /** State and actions for the import row, supplied by the app; `null` hides the row. */
 class FolderImportControls(
     val status: FolderImportStatus,
-    /** Name of the Space the folder will be imported into. */
-    val spaceName: String,
     val onChooseFolder: () -> Unit,
     val onCancel: () -> Unit,
     val onDismissResult: () -> Unit,
@@ -69,8 +67,9 @@ fun FolderImportRows(
     ) {
         Text("Import a folder", style = MaterialTheme.typography.bodyLarge)
         Text(
-            "Brings a folder of Markdown or text notes into “${controls.spaceName}”. " +
-                "Links between the notes are kept. Keep Skein open and unlocked until it finishes.",
+            "Brings a folder of Markdown or text notes into a new Space named after the folder, so they stay " +
+                "apart from your other notes. Links between the notes are kept. " +
+                "Keep Skein open and unlocked until it finishes.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
