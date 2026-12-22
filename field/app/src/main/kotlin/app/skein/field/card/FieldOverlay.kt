@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ import app.skein.core.designsystem.components.LocalSkeinWindowActive
 import app.skein.feature.shell.input.SecureTextField
 import app.skein.field.net.MacEndpoint
 import app.skein.vault.VaultSession
+import kotlinx.coroutines.delay
 import java.net.URI
 
 internal object FieldTestTags {
@@ -96,6 +98,7 @@ private fun ExtraWorkScreen(
     val card = remember(session) { FieldCards.forSession(session, context) }
     var endpoint by remember(card) { mutableStateOf(card.endpoints.load()) }
     var changingMac by remember { mutableStateOf(false) }
+    LaunchedEffect(card) { card.launch { card.controller.restoreDraft() } }
     val close = {
         card.flush()
         onClose()
@@ -217,15 +220,24 @@ private fun CardFlow(card: FieldCard) {
                 onExtract = { card.launch { controller.extract() } },
                 onKeepForLater = { card.launch { controller.keepForLater() } },
                 onDiscard = { card.launch { controller.discard() } },
+                onRetryOpen = { card.launch { controller.restoreDraft() } },
             )
         is CardState.Extracting -> {
             KeepScreenOn()
+            // Waiting for the Mac is not idleness: keep the idle lock from firing under the request.
+            LaunchedEffect(card) {
+                while (true) {
+                    card.touched()
+                    delay(STILL_WORKING_MILLIS)
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
                 Text("Reading the note on your Mac. This can take a minute. Your note is already saved in the vault.")
             }
         }
-        is CardState.Review ->
+        is CardState.Review -> {
+            KeepScreenOn()
             Review(
                 state = s,
                 onEdit = { name, text ->
@@ -235,6 +247,7 @@ private fun CardFlow(card: FieldCard) {
                 onApprove = { card.launch { controller.approve() } },
                 onBack = controller::backToNote,
             )
+        }
         is CardState.Saved -> {
             Text(
                 if (s.extracted) "Saved to your notes as “${s.title}”." else "Note kept for later as “${s.title}”.",
@@ -262,9 +275,11 @@ private fun Writing(
     onExtract: () -> Unit,
     onKeepForLater: () -> Unit,
     onDiscard: () -> Unit,
+    onRetryOpen: () -> Unit,
 ) {
     if (!state.ready) {
         Text(state.message ?: "Opening your note…")
+        if (state.message != null) Button(onClick = onRetryOpen) { Text("Try again") }
         return
     }
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -282,6 +297,7 @@ private fun Writing(
                 .testTag(FieldTestTags.NOTE),
     )
     state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (state.unsaved) Text("Not saved to the vault yet.", color = MaterialTheme.colorScheme.error)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onExtract, enabled = !state.saving, modifier = Modifier.testTag(FieldTestTags.EXTRACT)) {
             Text("Make the record")
@@ -375,3 +391,4 @@ private fun hostOf(endpoint: MacEndpoint): String =
     }
 
 private const val DEFAULT_MODEL = "gemma4:26b"
+private const val STILL_WORKING_MILLIS = 20_000L

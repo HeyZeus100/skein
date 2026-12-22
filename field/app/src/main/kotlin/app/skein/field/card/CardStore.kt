@@ -60,22 +60,40 @@ internal class VaultCardStore(
     private val repository: VaultRepository,
     private val ids: DraftIds,
 ) : CardStore {
+    /** The draft body this store last read or wrote. A draft that no longer matches was changed elsewhere. */
+    @Volatile
+    private var known: String? = null
+
     private suspend fun draft(): Document? =
         ids.get()?.let { repository.getDocument(it) }?.takeIf { it.kind == DocumentKind.NOTE }
 
-    override suspend fun loadDraft(): String? = draft()?.bodyMd?.takeIf { it.isNotBlank() }
+    /** The draft, but only while it is still exactly what the card left there. */
+    private suspend fun ownDraft(): Document? = draft()?.takeIf { known == null || it.bodyMd == known }
 
+    override suspend fun loadDraft(): String? {
+        val body = draft()?.bodyMd
+        known = body
+        return body?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * If the draft note was edited somewhere else (the notes editor), that
+     * note is left exactly as it is and the card starts a new draft.
+     */
     override suspend fun saveDraft(note: String) {
         val existing = draft()
         when {
-            existing == null -> ids.set(repository.createDocument(NewDocument(DocumentKind.NOTE, DRAFT_TITLE, note)).id)
-            existing.bodyMd != note -> repository.replaceBody(existing.id, note)
+            existing != null && existing.bodyMd == note -> Unit
+            existing != null && (known == null || existing.bodyMd == known) -> repository.replaceBody(existing.id, note)
+            else -> ids.set(repository.createDocument(NewDocument(DocumentKind.NOTE, DRAFT_TITLE, note)).id)
         }
+        known = note
     }
 
     override suspend fun clearDraft() {
-        draft()?.let { repository.deleteDocument(it.id) }
+        ownDraft()?.let { repository.deleteDocument(it.id) }
         ids.set(null)
+        known = null
     }
 
     override suspend fun saveRecord(
@@ -90,9 +108,10 @@ internal class VaultCardStore(
                     bodyMd = bodyMd,
                 ),
             )
-            draft()?.let { repository.deleteDocument(it.id) }
+            ownDraft()?.let { repository.deleteDocument(it.id) }
         }
         ids.set(null)
+        known = null
     }
 
     internal companion object {

@@ -197,6 +197,11 @@ class ExtraWorkParserTest {
         assertFalse(grounded("amount_usd", "185", "185", "Quoted her 1850 and she said go."))
         assertFalse(grounded("labor_hours", "5", "5 hours", "Only .5 hours on it."))
         assertFalse(grounded("labor_hours", "2", "2", "Took 2 1/2 hrs today."))
+        assertFalse(grounded("labor_hours", "2", "2", "Took 2-1/2 hrs today."))
+        assertFalse(grounded("labor_hours", "2", "2", "Took 2\u00BD hours today."))
+        assertFalse(grounded("labor_hours", "2", "2", "Took 2 \u00BD hours today."))
+        assertFalse(grounded("amount_usd", "2", "\$2k", "He said about \$2k."))
+        assertFalse(grounded("amount_usd", "1.8", "1.8k", "He said about 1.8k."))
         assertFalse(grounded("amount_usd", "500", "five hundred bucks", "call me if its more than five hundred bucks."))
         assertFalse(grounded("labor_hours", "9", "11/9/2026", "Requested by Owen Tate 11/9/2026."))
     }

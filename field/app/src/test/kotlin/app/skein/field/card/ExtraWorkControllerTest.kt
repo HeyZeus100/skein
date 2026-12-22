@@ -455,6 +455,68 @@ class ExtraWorkControllerTest {
         }
 
     @Test
+    fun `a card with nothing new typed writes nothing, so an edit made elsewhere is not undone`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Unreachable("x"))
+            rig.store.draft = "as left yesterday"
+            rig.controller.restoreDraft()
+            rig.store.draft = "edited in the notes screen"
+
+            rig.controller.persistDraft()
+
+            assertThat(rig.store.draft).isEqualTo("edited in the notes screen")
+            assertThat(rig.log).isEmpty()
+        }
+
+    @Test
+    fun `an over-long note and a missing Mac still put the note in the vault first`() =
+        runTest {
+            val long = "x".repeat(ExtraWorkController.MAX_NOTE_CHARS + 1)
+            val rig = rig(ExtractionOutcome.Success(modelJson()))
+            rig.extract(long)
+            assertThat(rig.store.draft).isEqualTo(long)
+
+            val noMac = rig(ExtractionOutcome.Success(modelJson()))
+            noMac.configured = false
+            noMac.extract(note)
+            assertThat(noMac.store.draft).isEqualTo(note)
+            assertThat(noMac.extractor.calls).isEmpty()
+        }
+
+    @Test
+    fun `a failed autosave is shown as not saved, and clears once a save works`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Unreachable("x"))
+            rig.controller.restoreDraft()
+            rig.store.failDraft = true
+            rig.controller.updateNote("typed")
+
+            rig.controller.persistDraft()
+            assertThat((rig.controller.state.value as CardState.Writing).unsaved).isTrue()
+
+            rig.store.failDraft = false
+            rig.controller.persistDraft()
+            assertThat((rig.controller.state.value as CardState.Writing).unsaved).isFalse()
+            assertThat(rig.store.draft).isEqualTo("typed")
+        }
+
+    @Test
+    fun `a failed read can be retried`() =
+        runTest {
+            val rig = rig(ExtractionOutcome.Unreachable("x"))
+            rig.store.draft = "yesterday's note"
+            rig.store.failLoad = true
+            rig.controller.restoreDraft()
+
+            rig.store.failLoad = false
+            rig.controller.restoreDraft()
+
+            val writing = rig.controller.state.value as CardState.Writing
+            assertThat(writing.ready).isTrue()
+            assertThat(writing.note).isEqualTo("yesterday's note")
+        }
+
+    @Test
     fun `a busy Mac is explained`() {
         assertThat(ExtraWorkController.refused(503)).contains("busy")
         assertThat(ExtraWorkController.refused(500)).contains("HTTP 500")

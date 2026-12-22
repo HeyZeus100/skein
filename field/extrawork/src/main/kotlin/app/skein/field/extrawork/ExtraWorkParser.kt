@@ -174,11 +174,12 @@ object ExtraWorkParser {
     /**
      * A standalone number: not glued to other digits, not part of a fraction
      * or date (`1/2`, `11/9/2026`), and not the whole part of a mixed
-     * fraction (`2 1/2`). Leading-decimal forms such as `.5` count.
+     * fraction (`2 1/2`, `2-1/2`, `2½`) or of a shorthand (`2k`). Leading-decimal
+     * forms such as `.5` count.
      */
     private val NUMBER_IN_TEXT =
         Regex(
-            """(?<![\d.,/])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?![\d/]|[.,]\d|\s+\d+/\d)""",
+            """(?<![\d.,/])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?![\d/]|[.,]\d|[\s-]+\d+/\d|\s*[\u00BC-\u00BE\u2150-\u215E]|[kK]\b)""",
         )
     private val ISO_DATE = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
     private val JSON_NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
