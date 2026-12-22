@@ -98,7 +98,8 @@ class ModelRefTest {
     fun `a remote identity is prefixed, distinct per connection and model, and never a file hash`() {
         val a = remote()
 
-        assertEquals("remote:mac-studio:gemma4:26b", a.identity)
+        assertEquals("remote:mac:mac-studio:gemma4:26b", a.identity)
+        assertFalse(a.identity == remote(runsOn = RunsOn.CLOUD).identity)
         assertTrue(a.identity.startsWith(ModelRef.REMOTE_IDENTITY_PREFIX))
         assertFalse(a.identity == remote(endpointId = "other").identity)
         assertFalse(a.identity == remote(remoteModelName = "gemma4:e2b").identity)
@@ -112,6 +113,11 @@ class ModelRefTest {
         assertThrows(IllegalArgumentException::class.java) { remote(endpointId = "a:b") }
         assertThrows(IllegalArgumentException::class.java) { remote(endpointId = "http://host") }
         assertThrows(IllegalArgumentException::class.java) { remote(remoteModelName = " ") }
+        assertThrows(IllegalArgumentException::class.java) { remote(remoteModelName = "https://host/m") }
+        assertThrows(IllegalArgumentException::class.java) { remote(remoteModelName = "user:key@host") }
+        assertThrows(IllegalArgumentException::class.java) { remote(remoteModelName = "a\nb") }
+        assertThrows(IllegalArgumentException::class.java) { remote(remoteModelName = "m".repeat(201)) }
+        remote(remoteModelName = "org/model-name:q4")
         assertThrows(IllegalArgumentException::class.java) { remote(contextLength = 0) }
     }
 }

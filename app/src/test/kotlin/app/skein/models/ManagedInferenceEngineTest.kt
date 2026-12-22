@@ -44,7 +44,7 @@ class ManagedInferenceEngineTest {
         )
 
     @Test
-    fun `private Skein's engine refuses a remote model and stays unloaded`() =
+    fun `the managed engine refuses a remote model and stays unloaded`() =
         runTest {
             val delegate = FakeInferenceEngine()
             val managed = ManagedInferenceEngine(delegate) { model }
@@ -57,6 +57,21 @@ class ManagedInferenceEngineTest {
                 assertThat(delegate.currentModel).isNull()
                 assertThat(managed.status.value.state).isEqualTo(EngineState.UNLOADED)
             }
+        }
+
+    @Test
+    fun `refusing a remote model leaves the loaded local model and its status untouched`() =
+        runTest {
+            val delegate = FakeInferenceEngine()
+            val managed = ManagedInferenceEngine(delegate) { null }
+            managed.load(model).getOrThrow()
+
+            val result = managed.load(ModelRef.Remote("r", "R", "endpoint", "some-model", RunsOn.CLOUD, 4_096))
+
+            assertThat(result.exceptionOrNull()).isInstanceOf(InferenceException.InvalidModel::class.java)
+            assertThat(delegate.currentModel).isEqualTo(model)
+            assertThat(managed.status.value.modelId).isEqualTo(model.id)
+            assertThat(managed.status.value.state).isEqualTo(EngineState.READY)
         }
 
     @Test

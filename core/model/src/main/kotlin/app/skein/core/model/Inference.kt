@@ -356,6 +356,14 @@ interface InferenceEngine {
      * file goes through [load] exactly as before, and a remote model is
      * refused. Only an engine built to talk to a remote model overrides
      * this, and no such engine exists in private Skein.
+     *
+     * A refusal changes nothing: a model that was already loaded stays
+     * loaded. Callers must check the result and must not go on to [stream],
+     * which would answer from that earlier model.
+     *
+     * A decorator written as `InferenceEngine by other` forwards this method
+     * to `other` directly, bypassing its own [load] override. A decorator
+     * that overrides one `load` must override both.
      */
     suspend fun load(ref: ModelRef): Result<Unit> =
         when (ref) {

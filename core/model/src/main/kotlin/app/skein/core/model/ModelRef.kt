@@ -7,9 +7,10 @@
 // file-handling code and the hash gates. [ModelRef] is the wider description:
 // either today's [Model], unchanged, or a [ModelRef.Remote].
 //
-// This file is pure data. It contains no network code and names no host,
-// URL or credential: a [ModelRef.Remote] points at a connection by id only,
-// and that connection lives in the app that owns it (Skein Field). Private
+// This file is pure data and contains no network code. A [ModelRef.Remote]
+// points at a connection by id only; the host, URL and credential of that
+// connection live in the app that owns it (Skein Field), and the fields here
+// refuse anything URL-shaped. Private
 // Skein never constructs a [ModelRef.Remote], and every engine it ships
 // refuses one (see `InferenceEngine.load(ref)`).
 
@@ -32,10 +33,18 @@ public sealed interface ModelRef {
     public val runsOn: RunsOn
 
     /**
-     * Stable identity used to bind a prepared prompt and cached token counts
-     * to one model. For a local file it is the file's sha256, exactly the
-     * value those call sites use today. A remote identity always starts with
-     * [REMOTE_IDENTITY_PREFIX], so it can never equal a sha256.
+     * Identity used to bind a prepared prompt and cached token counts to one
+     * model. For a local file it is the file's sha256, exactly the value
+     * those call sites use today, and so a proof of content.
+     *
+     * A remote identity is weaker: it is a LABEL (where it runs, which
+     * connection, which name), not a content hash. The server can change the
+     * weights behind a name without this string changing, so it must not be
+     * relied on to detect a swapped model; a remote engine needs a
+     * server-reported digest or revision for that. It always starts with
+     * [REMOTE_IDENTITY_PREFIX], so it can never equal a sha256, and it
+     * includes [runsOn], so moving a model between the Mac and the cloud
+     * changes it.
      */
     public val identity: String
 
@@ -72,14 +81,20 @@ public sealed interface ModelRef {
             require(runsOn != RunsOn.PHONE) { "a remote model does not run on the phone" }
             require(ENDPOINT_ID.matches(endpointId)) { "endpointId must be letters, digits, _ or -" }
             require(remoteModelName.isNotBlank()) { "remoteModelName must not be blank" }
+            require(remoteModelName.length <= MAX_REMOTE_NAME_LENGTH) { "remoteModelName is too long" }
+            val urlShaped = "://" in remoteModelName || '@' in remoteModelName
+            require(!urlShaped && remoteModelName.none { it.isISOControl() }) {
+                "remoteModelName must be a model name, not a URL or credential"
+            }
             require(contextLength > 0) { "contextLength must be positive" }
         }
 
-        override val identity: String get() = "$REMOTE_IDENTITY_PREFIX$endpointId:$remoteModelName"
+        override val identity: String get() = "$REMOTE_IDENTITY_PREFIX${runsOn.db}:$endpointId:$remoteModelName"
     }
 
     public companion object {
         public const val REMOTE_IDENTITY_PREFIX: String = "remote:"
+        public const val MAX_REMOTE_NAME_LENGTH: Int = 200
         private val ENDPOINT_ID = Regex("[A-Za-z0-9_-]+")
     }
 }

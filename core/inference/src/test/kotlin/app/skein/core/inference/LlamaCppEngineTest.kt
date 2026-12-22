@@ -41,11 +41,18 @@ import app.skein.core.inference.engine.FakeInferenceService
 import app.skein.core.inference.engine.FakeServiceConnector
 import app.skein.core.inference.engine.LlamaCppEngine
 import app.skein.core.inference.engine.StoreFixture
+import app.skein.core.model.EngineState
 import app.skein.core.model.InferenceEngine
+import app.skein.core.model.InferenceException
 import app.skein.core.model.Model
+import app.skein.core.model.ModelRef
+import app.skein.core.model.RunsOn
 import app.skein.testing.InferenceEngineContractTest
+import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Rule
+import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -57,15 +64,17 @@ class LlamaCppEngineTest : InferenceEngineContractTest() {
 
     private lateinit var fixture: StoreFixture
     private lateinit var service: FakeInferenceService
+    private lateinit var connector: FakeServiceConnector
     private lateinit var engine: LlamaCppEngine
 
     @Before
     fun setUp() {
         fixture = StoreFixture(temporaryFolder.newFolder("models"))
         service = FakeInferenceService()
+        connector = FakeServiceConnector(service)
         engine =
             LlamaCppEngine(
-                connector = FakeServiceConnector(service),
+                connector = connector,
                 pins = fixture.pins,
                 spillDir = temporaryFolder.newFolder("spill"),
                 sessionEpoch = { EPOCH },
@@ -75,6 +84,36 @@ class LlamaCppEngineTest : InferenceEngineContractTest() {
     override fun engine(): InferenceEngine = engine
 
     override fun textModel(): Model = fixture.model()
+
+    // skein-3lal: the PRODUCTION engine, not a fake, must refuse a remote model.
+    @Test
+    fun `the on-device engine refuses a remote model without binding the service`() =
+        runTest {
+            for (runsOn in listOf(RunsOn.MAC, RunsOn.CLOUD)) {
+                val result = engine.load(ModelRef.Remote("r", "R", "endpoint", "some-model", runsOn, 4_096))
+
+                assertThat(result.exceptionOrNull()).isInstanceOf(InferenceException.InvalidModel::class.java)
+            }
+            assertThat(connector.connects).isEqualTo(0)
+            assertThat(engine.status.value.state).isEqualTo(EngineState.UNLOADED)
+        }
+
+    @Test
+    fun `refusing a remote model leaves the loaded on-device model in place`() =
+        runTest {
+            val local = fixture.model()
+            engine.load(ModelRef.LocalFile(local)).getOrThrow()
+            val connects = connector.connects
+            val before = engine.status.value
+
+            val result = engine.load(ModelRef.Remote("r", "R", "endpoint", "some-model", RunsOn.CLOUD, 4_096))
+
+            assertThat(result.exceptionOrNull()).isInstanceOf(InferenceException.InvalidModel::class.java)
+            assertThat(connector.connects).isEqualTo(connects)
+            assertThat(before.state).isEqualTo(EngineState.READY)
+            assertThat(before.modelId).isEqualTo(local.id)
+            assertThat(engine.status.value).isEqualTo(before)
+        }
 
     private companion object {
         const val EPOCH = 42L
