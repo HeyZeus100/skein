@@ -77,6 +77,7 @@ class SkeinKeyFieldTypesTest {
                     "SettingsHomeKey" to (Destination.SETTINGS to PaneRole.LIST),
                     "SettingsCategoryKey" to (Destination.SETTINGS to PaneRole.DETAIL),
                     "Transient.CHAT" to (Destination.CHAT to PaneRole.DETAIL),
+                    "Transient.TEMP_CHAT" to (Destination.CHAT to PaneRole.DETAIL),
                     "Transient.NOTE" to (Destination.KNOWLEDGE to PaneRole.DETAIL),
                     "Transient.FILE" to (Destination.KNOWLEDGE to PaneRole.DETAIL),
                     "Transient.SOURCE" to (Destination.CHAT to PaneRole.EXTRA),

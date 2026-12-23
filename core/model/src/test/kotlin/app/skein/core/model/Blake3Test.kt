@@ -108,4 +108,13 @@ class Blake3Test {
         assertEquals(64, hex.length)
         assertEquals(hex, hex.lowercase())
     }
+
+    @Test
+    fun `non-destructive digest can be read mid-stream and continued`() {
+        val hasher = Blake3.Hasher()
+        hasher.update(pattern, 0, 2048)
+        assertEquals(Blake3.hex(pattern.copyOf(2048)), hasher.hex())
+        hasher.update(pattern, 2048, 2049)
+        assertEquals(Blake3.hex(pattern.copyOf(4097)), hasher.hex())
+    }
 }

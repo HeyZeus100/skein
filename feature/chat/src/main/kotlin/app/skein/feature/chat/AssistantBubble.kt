@@ -40,9 +40,9 @@ import app.skein.core.designsystem.theme.rememberSkeinMarkdownStyle
 import app.skein.core.markdown.MarkdownAst
 import app.skein.core.markdown.render.MarkdownRenderer
 import app.skein.core.model.DocId
-import app.skein.core.model.DocumentKind
 import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Test tag for [MarkdownWithCitations]' rendered text (per message/bubble id, see `MessageList`). */
@@ -72,7 +72,8 @@ private fun splitOnCitationMarkers(text: String): List<TextOrMarker> {
     var last = 0
     for (match in MARKER_REGEX.findAll(text)) {
         if (match.range.first > last) result += TextOrMarker.Text(text.substring(last, match.range.first))
-        result += TextOrMarker.Marker(match.groupValues[1].toInt())
+        val parsed = match.groupValues[1].toIntOrNull()
+        result += if (parsed != null) TextOrMarker.Marker(parsed) else TextOrMarker.Text(match.value)
         last = match.range.last + 1
     }
     if (last < text.length) result += TextOrMarker.Text(text.substring(last))
@@ -101,6 +102,7 @@ public fun MarkdownWithCitations(
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     highlightQuery: String = "",
     activeMatchOccurrence: Int? = null,
+    showExpandedExcerpts: Boolean = true,
 ) {
     val segments = remember(text) { splitOnCitationMarkers(text) }
     val markdownStyle = rememberSkeinMarkdownStyle()
@@ -173,26 +175,41 @@ public fun MarkdownWithCitations(
             inlineContent = inlineContent,
             modifier = Modifier.testTag(assistantTextTestTag(messageId)),
         )
-        for (citation in citations.values.sortedBy { it.marker }) {
-            if (isExcerptExpanded(citation.marker)) {
-                // skein-xtov.23.7 (DS7, DESIGN_SYSTEM.md §5.3): no shadow or
-                // tonal elevation — was the `pending-DS7` allow-list entry in
-                // `NoShadowOrGradientTest`.
-                Surface(
-                    tonalElevation = 0.dp,
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier.padding(top = 4.dp),
-                ) {
-                    Text(
-                        text = "[${citation.marker}] ${citation.excerpt}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier =
-                            Modifier
-                                .testTag(citationExcerptTestTag(messageId, citation.marker))
-                                .padding(8.dp),
-                    )
-                }
+        if (showExpandedExcerpts) {
+            ExpandedCitationExcerpts(
+                messageId = messageId,
+                citations = citations,
+                isExcerptExpanded = isExcerptExpanded,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandedCitationExcerpts(
+    messageId: String,
+    citations: Map<Int, ChatCitation>,
+    isExcerptExpanded: (Int) -> Boolean,
+) {
+    for (citation in citations.values.sortedBy { it.marker }) {
+        if (isExcerptExpanded(citation.marker)) {
+            // skein-xtov.23.7 (DS7, DESIGN_SYSTEM.md §5.3): no shadow or
+            // tonal elevation — was the `pending-DS7` allow-list entry in
+            // `NoShadowOrGradientTest`.
+            Surface(
+                tonalElevation = 0.dp,
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Text(
+                    text = "[${citation.marker}] ${citation.excerpt}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier =
+                        Modifier
+                            .testTag(citationExcerptTestTag(messageId, citation.marker))
+                            .padding(8.dp),
+                )
             }
         }
     }
@@ -221,6 +238,7 @@ public fun AssistantBubble(
     vaultRepository: VaultRepository? = null,
     spaceId: PersonaId? = null,
     onOpenSource: ((DocId) -> Unit)? = null,
+    noteEditStates: MutableMap<String, NoteEditCardState>? = null,
 ) {
     val richBlocks = remember(message.displayText) { splitRichBlocks(message.displayText) }
     val hasRichBlocks =
@@ -245,9 +263,25 @@ public fun AssistantBubble(
                     activeMatchOccurrence = activeMatchOccurrence,
                 )
             } else {
+                var seenMatches = 0
                 richBlocks.forEachIndexed { index, block ->
                     when (block) {
-                        is RichBlock.Markdown ->
+                        is RichBlock.Markdown -> {
+                            val blockMatchCount =
+                                if (highlightQuery.isBlank()) {
+                                    0
+                                } else {
+                                    countCaseInsensitiveOccurrences(block.text, highlightQuery)
+                                }
+                            val localActive =
+                                activeMatchOccurrence?.let { occ ->
+                                    if (occ >= seenMatches && occ < seenMatches + blockMatchCount) {
+                                        occ - seenMatches
+                                    } else {
+                                        null
+                                    }
+                                }
+                            seenMatches += blockMatchCount
                             MarkdownWithCitations(
                                 messageId = if (index == 0) message.id else "${message.id}.$index",
                                 text = block.text,
@@ -255,19 +289,28 @@ public fun AssistantBubble(
                                 isExcerptExpanded = isExcerptExpanded,
                                 onCitationTap = onCitationTap,
                                 highlightQuery = highlightQuery,
-                                activeMatchOccurrence = activeMatchOccurrence,
+                                activeMatchOccurrence = localActive,
+                                showExpandedExcerpts = false,
                             )
+                        }
                         is RichBlock.Mermaid -> MermaidCard(block)
                         is RichBlock.Math -> MathBlockCard(block)
                         is RichBlock.NoteEdit ->
                             VaultNoteEditProposalBlock(
+                                stateKey = "${message.id}:$index",
                                 proposal = block.proposal,
                                 vaultRepository = vaultRepository,
                                 spaceId = spaceId,
                                 onOpenSource = onOpenSource,
+                                persistedStates = noteEditStates,
                             )
                     }
                 }
+                ExpandedCitationExcerpts(
+                    messageId = message.id,
+                    citations = message.citations,
+                    isExcerptExpanded = isExcerptExpanded,
+                )
             }
             if (message.interrupted) {
                 Text(
@@ -281,44 +324,106 @@ public fun AssistantBubble(
     }
 }
 
+private fun countCaseInsensitiveOccurrences(
+    text: String,
+    query: String,
+): Int {
+    if (query.isEmpty()) return 0
+    var count = 0
+    var start = 0
+    while (true) {
+        val found = text.indexOf(query, startIndex = start, ignoreCase = true)
+        if (found < 0) return count
+        count++
+        start = found + query.length
+    }
+}
+
 @Composable
 private fun VaultNoteEditProposalBlock(
+    stateKey: String,
     proposal: ProposedNoteEdit,
     vaultRepository: VaultRepository?,
     spaceId: PersonaId?,
     onOpenSource: ((DocId) -> Unit)?,
+    persistedStates: MutableMap<String, NoteEditCardState>?,
 ) {
     val scope = rememberCoroutineScope()
-    var originalBody by remember(proposal.noteTitle, vaultRepository) { mutableStateOf<String?>(null) }
-    var decision by remember(proposal) { mutableStateOf(NoteEditDecision.PENDING) }
-    var writtenDocId by remember(proposal) { mutableStateOf<DocId?>(null) }
-    LaunchedEffect(proposal.noteTitle, vaultRepository) {
-        val existing = vaultRepository?.findByTitle(proposal.noteTitle)
-        originalBody = existing?.takeIf { it.kind == DocumentKind.NOTE }?.bodyMd
+    var originalBody by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+        mutableStateOf<String?>(null)
+    }
+    var baselineDocId by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+        mutableStateOf<DocId?>(null)
+    }
+    var isLoading by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+        mutableStateOf(vaultRepository != null)
+    }
+    var localState by remember(stateKey, proposal) {
+        mutableStateOf(persistedStates?.get(stateKey) ?: NoteEditCardState())
+    }
+    val cardState = persistedStates?.get(stateKey) ?: localState
+
+    fun updateState(next: NoteEditCardState) {
+        localState = next
+        persistedStates?.set(stateKey, next)
+    }
+
+    LaunchedEffect(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+        if (vaultRepository == null) {
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        try {
+            val existing = findNoteInSpace(vaultRepository, spaceId, proposal.noteTitle)
+            baselineDocId = existing?.id
+            originalBody = existing?.bodyMd
+        } finally {
+            isLoading = false
+        }
     }
     NoteEditDiffCard(
         proposal = proposal,
         originalBody = originalBody,
-        decision = decision,
+        decision = cardState.decision,
+        isLoading = isLoading,
         onApprove = {
+            if (isLoading || cardState.decision == NoteEditDecision.SAVING) return@NoteEditDiffCard
             val repo = vaultRepository
             if (repo == null) {
-                decision = NoteEditDecision.FAILED
+                updateState(cardState.copy(decision = NoteEditDecision.FAILED))
             } else {
+                updateState(cardState.copy(decision = NoteEditDecision.SAVING))
                 scope.launch {
-                    runCatching { applyProposedNoteEdit(repo, spaceId, proposal) }
-                        .onSuccess { doc ->
-                            writtenDocId = doc.id
-                            decision = NoteEditDecision.APPROVED
-                        }.onFailure {
-                            decision = NoteEditDecision.FAILED
-                        }
+                    try {
+                        val doc =
+                            applyProposedNoteEdit(
+                                repository = repo,
+                                spaceId = spaceId,
+                                proposal = proposal,
+                                expectedDocId = baselineDocId,
+                                expectedOriginalBody = originalBody,
+                                checkBaseline = true,
+                            )
+                        baselineDocId = doc.id
+                        originalBody = doc.bodyMd
+                        updateState(NoteEditCardState(NoteEditDecision.APPROVED, doc.id))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: NoteEditConflictException) {
+                        val refreshed = runCatching { findNoteInSpace(repo, spaceId, proposal.noteTitle) }.getOrNull()
+                        baselineDocId = refreshed?.id
+                        originalBody = refreshed?.bodyMd
+                        updateState(cardState.copy(decision = NoteEditDecision.CONFLICT))
+                    } catch (_: Exception) {
+                        updateState(cardState.copy(decision = NoteEditDecision.FAILED))
+                    }
                 }
             }
         },
-        onReject = { decision = NoteEditDecision.REJECTED },
+        onReject = { updateState(cardState.copy(decision = NoteEditDecision.REJECTED)) },
         onOpenNote = onOpenSource,
-        writtenDocId = writtenDocId,
+        writtenDocId = cardState.writtenDocId,
     )
 }
 

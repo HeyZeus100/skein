@@ -118,6 +118,7 @@ enum class TransientKind(
     val role: PaneRole,
 ) {
     CHAT(Destination.CHAT, PaneRole.DETAIL),
+    TEMP_CHAT(Destination.CHAT, PaneRole.DETAIL),
     NOTE(Destination.KNOWLEDGE, PaneRole.DETAIL),
     FILE(Destination.KNOWLEDGE, PaneRole.DETAIL),
     SOURCE(Destination.CHAT, PaneRole.EXTRA),

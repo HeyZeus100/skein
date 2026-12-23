@@ -88,6 +88,27 @@ class ManagedInferenceEngineTest {
         }
 
     @Test
+    fun `load is idempotent when the exact same local model is already READY`() =
+        runTest {
+            var loads = 0
+            val delegate =
+                object : InferenceEngine by FakeInferenceEngine() {
+                    override suspend fun load(model: Model): Result<Unit> {
+                        loads++
+                        return Result.success(Unit)
+                    }
+                }
+            val managed = ManagedInferenceEngine(delegate) { null }
+
+            managed.prepareForTurn(model)
+            managed.load(ModelRef.LocalFile(model)).getOrThrow()
+            managed.load(model).getOrThrow()
+
+            assertThat(loads).isEqualTo(1)
+            assertThat(managed.status.value.state).isEqualTo(EngineState.READY)
+        }
+
+    @Test
     fun `preparing a Space model replaces the loaded default and survives a default change`() =
         runTest {
             val delegate = FakeInferenceEngine()

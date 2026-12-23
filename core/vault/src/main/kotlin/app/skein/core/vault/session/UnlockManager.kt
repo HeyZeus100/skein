@@ -189,6 +189,7 @@ public class UnlockManager
         // Replaced by `E3.I3b`'s `SessionLockRegistry` (skein-<E3.I3b>).
         private val observersLock = Any()
         private val observers = mutableListOf<LockObserver>()
+        private val idleInhibitors = mutableListOf<() -> Boolean>()
 
         // Background idle poller job, when [scope] is non-null. Stopped by
         // [close]; also stopped automatically when [scope] is cancelled.
@@ -620,9 +621,27 @@ public class UnlockManager
             tryIdleLock()
         }
 
+        /**
+         * Registers a predicate that suppresses idle-timeout locks while
+         * foreground user-initiated work (such as an active chat generation) is
+         * running (skein-2lpf). Background work such as indexing must never
+         * register an inhibitor.
+         */
+        public fun addIdleLockInhibitor(isBusy: () -> Boolean): DisposableHandle {
+            synchronized(observersLock) { idleInhibitors.add(isBusy) }
+            return DisposableHandle {
+                synchronized(observersLock) { idleInhibitors.remove(isBusy) }
+            }
+        }
+
         private suspend fun tryIdleLock() {
             val cur = _state.value
             if (cur !is UnlockState.Unlocked) return
+            val busy = synchronized(observersLock) { idleInhibitors.toList() }.any { it() }
+            if (busy) {
+                lastActivityMillis = clock.millis()
+                return
+            }
             val elapsed = clock.millis() - lastActivityMillis
             if (elapsed > _policy.value.idleTimeout.toMillis()) {
                 lockAndAwait(LockReason.IDLE_TIMEOUT)

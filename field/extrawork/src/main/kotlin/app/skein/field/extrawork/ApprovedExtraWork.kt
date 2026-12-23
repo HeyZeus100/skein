@@ -71,11 +71,25 @@ data class ApprovedExtraWork(
     companion object {
         const val MAX_TITLE_LENGTH = 80
 
-        /** Keeps a value on its own line, so it cannot start a heading or list of its own. */
-        fun oneLine(text: String): String = text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        /** Keeps a value on its own line and neutralizes `[[...]]` wikilink tokens. */
+        fun oneLine(text: String): String =
+            escapeWikilinks(text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "))
 
         /** `lines()` splits on LF, CRLF and lone CR, which are all the line endings Markdown has. */
-        fun blockquote(text: String): String = text.lines().joinToString("\n") { "> $it" }
+        fun blockquote(text: String): String = escapeWikilinks(text).lines().joinToString("\n") { "> $it" }
+
+        /**
+         * Inserts a Markdown backslash escape before any consecutive `[` or `]` so untrusted
+         * jobsite notes cannot create live `[[wikilinks]]` inside saved Extra Work records
+         * while still rendering as literal brackets in CommonMark.
+         */
+        fun escapeWikilinks(text: String): String =
+            text
+                .replace(CONSECUTIVE_LBRACKET) { """\[""" }
+                .replace(CONSECUTIVE_RBRACKET) { """\]""" }
+
+        private val CONSECUTIVE_LBRACKET = Regex("""(?<=\[)\[""")
+        private val CONSECUTIVE_RBRACKET = Regex("""(?<=])\]""")
 
         fun formatUsd(amount: Double): String {
             val digits = String.format(Locale.US, "%,.2f", abs(amount))

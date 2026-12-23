@@ -178,6 +178,18 @@ public class ChatTurnController(
 
     internal fun publishView(action: () -> Unit) = synchronized(monitor) { if (accepts()) action() }
 
+    /** True while any chat turn is admitting, queued, or actively generating (used to defer idle lock). */
+    public fun hasActiveTurn(): Boolean =
+        synchronized(monitor) {
+            phase == Phase.OPEN &&
+                (
+                    active != null ||
+                        queue.isNotEmpty() ||
+                        admittingChats.isNotEmpty() ||
+                        records.values.any { !it.finished }
+                )
+        }
+
     public fun state(chatId: DocId): StateFlow<ChatTurnSnapshot> =
         synchronized(monitor) {
             if (phase == Phase.CLOSED || chatId in deletedChats) {

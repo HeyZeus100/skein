@@ -95,10 +95,17 @@ internal fun ChatModelIndicator(
     val interactive = compact && ((onSelectModel != null && availableModels.isNotEmpty()) || onManageModels != null)
     if (observed == null && !interactive) return
 
-    val activity = observed?.activity(ownedTurn)
+    val isRemoteSelection = selectedModelName?.startsWith("Mac · ") == true
+    val activity =
+        if (isRemoteSelection) {
+            if (ownedTurn is ChatTurnState.Thinking || ownedTurn is ChatTurnState.Streaming) "Answering" else "Remote"
+        } else {
+            observed?.activity(ownedTurn)
+        }
     val observedName = observed?.displayName.takeUnless { observed?.state == EngineState.UNLOADED }
     val description =
         when {
+            isRemoteSelection -> "$selectedModelName. $activity"
             observed == null -> selectedModelName ?: "Choose model"
             observedName == null -> activity ?: "No model loaded"
             else -> "$observedName. $activity"
@@ -107,6 +114,12 @@ internal fun ChatModelIndicator(
     if (compact) {
         val visibleLabel =
             when {
+                isRemoteSelection ->
+                    if (ownedTurn is ChatTurnState.Thinking || ownedTurn is ChatTurnState.Streaming) {
+                        "Answering"
+                    } else {
+                        selectedModelName ?: "Mac"
+                    }
                 observed == null -> selectedModelName ?: "Choose model"
                 observed.state == EngineState.GENERATING || observed.state == EngineState.LOADING ->
                     activity ?: "Working"

@@ -247,4 +247,81 @@ class OllamaChatClientTest {
             assertFalse("SECRET" in outcome.toString())
         }
     }
+
+    @Test
+    fun `chatStream emits NDJSON deltas incrementally and parses final token counts`() {
+        val ndjson =
+            listOf(
+                """{"model":"gemma4:26b","message":{"role":"assistant","content":"Hel"},"done":false}""",
+                """{"model":"gemma4:26b","message":{"role":"assistant","content":"lo "},"done":false}""",
+                """{"model":"gemma4:26b","message":{"role":"assistant","content":"world"},"done":false}""",
+                """{"model":"gemma4:26b","message":{"role":"assistant","content":""},"prompt_eval_count":19,"eval_count":7,"done":true}""",
+            ).joinToString("\n", postfix = "\n")
+        RecordingServer.replying(200, ndjson).use { server ->
+            val deltas = mutableListOf<String>()
+            val outcome =
+                runBlocking {
+                    client(server.baseUrl).chatStream(
+                        messages = listOf(OllamaMessage(OllamaRole.USER, "Say hello")),
+                        temperature = 0.5f,
+                        maxTokens = 128,
+                        contextTokens = 4096,
+                        onToken = { deltas += it },
+                    )
+                }
+            assertEquals(listOf("Hel", "lo ", "world"), deltas)
+            assertEquals(ChatOutcome.Success("Hello world", promptTokens = 19, generatedTokens = 7), outcome)
+            val req = server.requests.single()
+            assertTrue("stream must be true", "\"stream\":true" in req.body)
+            assertFalse("format must be absent", "format" in req.body)
+        }
+    }
+
+    @Test
+    fun `chatStream fails closed when stream ends without done=true or exceeds cap`() {
+        val truncated = """{"message":{"role":"assistant","content":"halfway"},"done":false}""" + "\n"
+        RecordingServer.replying(200, truncated).use { server ->
+            val outcome =
+                runBlocking {
+                    client(server.baseUrl).chatStream(
+                        messages = listOf(OllamaMessage(OllamaRole.USER, "Hi")),
+                        temperature = 0.5f,
+                        maxTokens = 128,
+                        contextTokens = 4096,
+                        onToken = {},
+                    )
+                }
+            assertTrue("$outcome", outcome is ChatOutcome.Malformed)
+        }
+
+        val hugeLine =
+            """{"message":{"role":"assistant","content":"${"a".repeat(1024 * 1024 + 16)}"},"done":true}""" + "\n"
+        RecordingServer.replying(200, hugeLine).use { server ->
+            val outcome =
+                runBlocking {
+                    client(server.baseUrl).chatStream(
+                        messages = listOf(OllamaMessage(OllamaRole.USER, "Hi")),
+                        temperature = 0.5f,
+                        maxTokens = 128,
+                        contextTokens = 4096,
+                        onToken = {},
+                    )
+                }
+            assertTrue("$outcome", outcome is ChatOutcome.Malformed)
+        }
+    }
+
+    @Test
+    fun `checkHealth reports Reachable on 200 and Refused on 421 without sending any note`() {
+        RecordingServer.replying(200, "skein field gateway\n").use { server ->
+            assertEquals(MacHealthOutcome.Reachable, runBlocking { client(server.baseUrl).checkHealth() })
+            val req = server.requests.single()
+            assertEquals("GET", req.method)
+            assertEquals("/", req.uri)
+            assertEquals("", req.body)
+        }
+        RecordingServer.replying(421, "").use { server ->
+            assertEquals(MacHealthOutcome.Refused(421), runBlocking { client(server.baseUrl).checkHealth() })
+        }
+    }
 }

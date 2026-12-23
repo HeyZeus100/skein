@@ -36,4 +36,10 @@ internal interface EditionChatBackend {
 
     /** Estimates token count for a remote model's context-budget calculation. */
     fun countRemoteTokens(text: String): Int
+
+    /** True while an in-flight remote chat request has not yet finished disconnecting. */
+    fun isBusy(): Boolean = false
+
+    /** Synchronous session teardown on vault lock: cancels in-flight requests, unloads, and cancels internal scopes. */
+    fun close() {}
 }

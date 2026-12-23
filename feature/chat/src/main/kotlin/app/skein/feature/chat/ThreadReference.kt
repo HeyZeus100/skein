@@ -27,9 +27,11 @@ import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.Locator
+import app.skein.core.model.PersonaId
 import app.skein.core.model.RecallSource
 import app.skein.core.model.Retrieved
 import app.skein.core.model.Role
+import app.skein.core.model.TimelineFilter
 import app.skein.core.model.VaultRepository
 import kotlinx.coroutines.flow.first
 
@@ -78,15 +80,27 @@ public fun extractThreadReferences(text: String): List<String> =
         .toList()
 
 /** Formats a selected thread suggestion as the inline chip token inserted into the composer. */
-public fun formatThreadReference(title: String): String = "@[$title] "
+public fun formatThreadReference(title: String): String {
+    val safe =
+        title
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+            .replace("]", "")
+            .trim()
+            .take(200)
+            .ifEmpty { "Chat" }
+    return "@[$safe] "
+}
 
 /**
  * Resolves `@[Chat Title]` references inside a user message into bounded [Retrieved] passages
- * drawn from the referenced encrypted chat transcripts in [repository], never referencing [selfChatId].
+ * drawn from the referenced encrypted chat transcripts in [repository], scoped strictly to
+ * [spaceId], excluding archived chats and [selfChatId], and preferring the newest match.
  */
 internal suspend fun resolveThreadReferencePassages(
     repository: VaultRepository,
     selfChatId: DocId,
+    spaceId: PersonaId?,
     userText: String,
 ): List<Retrieved> {
     val titles = extractThreadReferences(userText)
@@ -94,15 +108,21 @@ internal suspend fun resolveThreadReferencePassages(
     val allChats =
         repository
             .observeTimeline(
-                app.skein.core.model
-                    .TimelineFilter(kinds = setOf(DocumentKind.CHAT)),
+                TimelineFilter(personaId = spaceId, kinds = setOf(DocumentKind.CHAT)),
                 limit = 200,
             ).first()
-    val byLowerTitle = allChats.filter { it.id != selfChatId }.associateBy { it.title.trim().lowercase() }
+    val eligible =
+        allChats.filter {
+            it.id != selfChatId &&
+                it.personaId == spaceId &&
+                !ChatThreadMetadata.isArchived(it)
+        }
     val resolved = mutableListOf<Retrieved>()
     var syntheticChunkId = -1L
     for (title in titles.take(MAX_REFERENCED_THREADS)) {
-        val target = byLowerTitle[title.lowercase()] ?: continue
+        val needle = title.lowercase()
+        // observeTimeline returns newest-first; firstOrNull prefers the most recent chat on duplicate titles.
+        val target = eligible.firstOrNull { it.title.trim().lowercase() == needle } ?: continue
         val messages = repository.listMessages(target.id).takeLast(MAX_MESSAGES_PER_THREAD_REF)
         if (messages.isEmpty()) continue
         val snippet =

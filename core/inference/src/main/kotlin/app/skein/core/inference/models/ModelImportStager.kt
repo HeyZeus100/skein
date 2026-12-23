@@ -2,6 +2,8 @@ package app.skein.core.inference.models
 
 import android.net.Uri
 import app.skein.core.model.Hex
+import app.skein.core.model.SkeinLog
+import app.skein.core.verify.ModelVerifier
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,6 +39,7 @@ public class ModelImportStager(
                 onProgress(processed, total)
             }
             try {
+                val startedNanos = System.nanoTime()
                 val digest = MessageDigest.getInstance("SHA-256")
                 var observed = 0L
                 val name: String?
@@ -53,7 +56,7 @@ public class ModelImportStager(
                     }
                     total = declared * 2
                     onProgress(0, total)
-                    val buffer = ByteArray(1 shl 16)
+                    val buffer = ByteArray(ModelVerifier.READ_CHUNK_BYTES)
                     while (true) {
                         context.ensureActive()
                         val count = handle.stream.read(buffer)
@@ -96,7 +99,15 @@ public class ModelImportStager(
                         }
                     }
                 when (result) {
-                    is ImportResult.Imported -> ModelCopyResult.Copied(manifest, result.model)
+                    is ImportResult.Imported -> {
+                        val elapsedMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(1L)
+                        val bytesPerSec = (observed * 1_000L) / elapsedMs
+                        SkeinLog.i(
+                            TAG,
+                            "model import copied bytes=$observed elapsedMs=$elapsedMs bytesPerSec=$bytesPerSec",
+                        )
+                        ModelCopyResult.Copied(manifest, result.model)
+                    }
                     is ImportResult.Refused -> ModelCopyResult.Refused(ImportRefusal.FromStore(result.refusal))
                 }
             } catch (_: IOException) {
@@ -108,6 +119,10 @@ public class ModelImportStager(
 
     private fun sizeRefusal(size: Long): ImportRefusal.ArtifactTooLarge? =
         if (size !in 1..ModelManager.MAX_ARTIFACT_BYTES) ImportRefusal.ArtifactTooLarge(size) else null
+
+    private companion object {
+        const val TAG = "ModelImportStager"
+    }
 }
 
 public sealed interface ModelCopyResult {

@@ -14,7 +14,9 @@ import app.skein.core.model.DocumentTitles
 import app.skein.core.model.VaultRepository
 import app.skein.feature.chat.ChatThreadMetadata
 import app.skein.feature.chat.entries.ChatSnoozeDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Stable
@@ -39,28 +41,57 @@ internal class ChatThreadActionsState(
     var snoozeTarget: SnoozeTarget? by mutableStateOf(null)
         private set
 
+    private var renameLookupJob: Job? = null
+    private var snoozeLookupJob: Job? = null
+
     fun requestRename(chatId: DocId) {
-        scope.launch {
-            val doc = runCatching { repository.getDocument(chatId) }.getOrNull() ?: return@launch
-            renameTarget = RenameTarget(id = doc.id, currentTitle = doc.title)
-        }
+        renameLookupJob?.cancel()
+        renameLookupJob =
+            scope.launch {
+                val doc =
+                    try {
+                        repository.getDocument(chatId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@launch
+                renameTarget = RenameTarget(id = doc.id, currentTitle = doc.title)
+            }
     }
 
     fun requestSnooze(chatId: DocId) {
-        scope.launch {
-            val doc = runCatching { repository.getDocument(chatId) }.getOrNull() ?: return@launch
-            val snoozed = ChatThreadMetadata.isSnoozed(doc, System.currentTimeMillis())
-            snoozeTarget =
-                SnoozeTarget(id = doc.id, currentTitle = doc.title.ifBlank { "Untitled chat" }, isSnoozed = snoozed)
-        }
+        snoozeLookupJob?.cancel()
+        snoozeLookupJob =
+            scope.launch {
+                val doc =
+                    try {
+                        repository.getDocument(chatId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@launch
+                val snoozed = ChatThreadMetadata.isSnoozed(doc, System.currentTimeMillis())
+                snoozeTarget =
+                    SnoozeTarget(
+                        id = doc.id,
+                        currentTitle = doc.title.ifBlank { "Untitled chat" },
+                        isSnoozed = snoozed,
+                    )
+            }
     }
 
     fun confirmRename(newTitle: String) {
         val target = renameTarget ?: return
         renameTarget = null
         scope.launch {
-            runCatching {
+            try {
                 repository.renameDocument(target.id, DocumentTitles.normalize(newTitle))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep quiet if vault locked concurrently.
             }
         }
     }
@@ -69,8 +100,12 @@ internal class ChatThreadActionsState(
         val target = snoozeTarget ?: return
         snoozeTarget = null
         scope.launch {
-            runCatching {
+            try {
                 ChatThreadMetadata.setSnoozedUntil(repository, target.id, untilMillis)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep quiet if vault locked concurrently.
             }
         }
     }

@@ -1,37 +1,24 @@
-// BLAKE3-256, pure Kotlin/JVM.
+// BLAKE3-256, pure Kotlin/JVM — zero-allocation register-based compression
+// (skein-gg11.17).
 //
 // Why a hand-rolled implementation rather than a dependency: `:core:model`
 // is the one module every process (`:app`, `:inference-service`,
 // `:embedder-service`, `:testing`) can depend on, it must stay pure
 // Kotlin/JVM (see the module's `app.skein.guard.isolation` plugin), and
 // the project pins every artifact in `gradle/verification-metadata.xml`
-// with no network fetch during a build. BLAKE3 is also not in
-// `java.security.MessageDigest`. The algorithm itself is small and fully
-// specified, so it is transcribed here from the BLAKE3 spec's reference
-// implementation and pinned by the official test vectors in
-// `Blake3Test` (empty, "abc", and the 0/251-pattern vectors at the 1 KiB
-// chunk and multi-chunk tree boundaries: 1023, 1024, 1025, 2048, 3072,
-// 4096, 8192, 102400).
+// with no network fetch during a build.
 //
-// Scope: unkeyed hashing with the default 32-byte output only. Keyed
-// hashing and `derive_key` are deliberately absent — nothing in Skein
-// needs them, and an unused mode is an untested mode. `docs/design/
-// POST_REVIEW_RESOLUTIONS.md` §2.2's post-mmap BLAKE3 digest is a
-// separate (migration 004) concern with its own streaming requirements;
-// this object hashes an in-memory `ByteArray`, which is all the revision
-// hash (§1.3) needs.
-//
-// Security note: BLAKE3 here is used for *content addressing* (which
-// revision of a note a citation points at), never for authentication of
-// untrusted input. No key material passes through this file.
+// Scope: unkeyed hashing with the default 32-byte output only, pinned by
+// the official BLAKE3 test vectors in `Blake3Test`.
 
 package app.skein.core.model
 
 /**
- * BLAKE3-256 over an in-memory byte array.
+ * BLAKE3-256 over byte arrays, [java.nio.ByteBuffer]s, and streaming chunks.
  *
- * See `docs/design/POST_REVIEW_RESOLUTIONS.md` §1.3, which specifies
- * BLAKE3-256 as the algorithm behind [RevisionHash].
+ * Keeps all 16 compression state words and 16 message words in local `Int`
+ * registers with unrolled rounds and flat reusable buffers so hashing multi-GB
+ * model files allocates zero heap objects per block/chunk.
  */
 public object Blake3 {
     private const val BLOCK_LEN: Int = 64
@@ -42,23 +29,14 @@ public object Blake3 {
     private const val PARENT: Int = 1 shl 2
     private const val ROOT: Int = 1 shl 3
 
-    // The SHA-256 IV, as BLAKE3 specifies. Written as Long literals with an
-    // explicit `.toInt()` because Kotlin has no unsigned 32-bit hex literal
-    // for Int and the two-complement spellings are easy to typo.
-    private val IV: IntArray =
-        intArrayOf(
-            0x6A09E667L.toInt(),
-            0xBB67AE85L.toInt(),
-            0x3C6EF372L.toInt(),
-            0xA54FF53AL.toInt(),
-            0x510E527FL.toInt(),
-            0x9B05688CL.toInt(),
-            0x1F83D9ABL.toInt(),
-            0x5BE0CD19L.toInt(),
-        )
-
-    private val MSG_PERMUTATION: IntArray =
-        intArrayOf(2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+    private const val IV0: Int = 0x6A09E667
+    private const val IV1: Int = 0xBB67AE85L.toInt()
+    private const val IV2: Int = 0x3C6EF372
+    private const val IV3: Int = 0xA54FF53AL.toInt()
+    private const val IV4: Int = 0x510E527F
+    private const val IV5: Int = 0x9B05688CL.toInt()
+    private const val IV6: Int = 0x1F83D9AB
+    private const val IV7: Int = 0x5BE0CD19
 
     /** 1 MiB copies out of a mapped region — see [hexDigest]. */
     private const val HEX_DIGEST_CHUNK: Int = 1024 * 1024
@@ -78,12 +56,6 @@ public object Blake3 {
     /**
      * Lowercase hex BLAKE3-256 over every REMAINING byte of [buffer], without
      * disturbing its position.
-     *
-     * skein-nxk (E4.I3): the post-mmap gate of POST_REVIEW_RESOLUTIONS.md §2.2
-     * digests a `MappedByteBuffer` — the very bytes about to reach llama.cpp —
-     * and must not consume the caller's view while doing it. Chunked rather
-     * than copied whole: the buffer is a multi-gigabyte model mapping, and
-     * `ByteArray(buffer.remaining())` would defeat the point of mapping it.
      */
     public fun hexDigest(buffer: java.nio.ByteBuffer): String {
         val hasher = Hasher()
@@ -98,201 +70,692 @@ public object Blake3 {
     }
 
     // ------------------------------------------------------------------
-    // Core compression function
+    // Zero-allocation register-based compression core
     // ------------------------------------------------------------------
 
-    private fun g(
-        state: IntArray,
-        a: Int,
-        b: Int,
-        c: Int,
-        d: Int,
-        mx: Int,
-        my: Int,
-    ) {
-        state[a] = state[a] + state[b] + mx
-        state[d] = (state[d] xor state[a]).rotateRight(16)
-        state[c] = state[c] + state[d]
-        state[b] = (state[b] xor state[c]).rotateRight(12)
-        state[a] = state[a] + state[b] + my
-        state[d] = (state[d] xor state[a]).rotateRight(8)
-        state[c] = state[c] + state[d]
-        state[b] = (state[b] xor state[c]).rotateRight(7)
-    }
+    private fun readLeInt(
+        bytes: ByteArray,
+        offset: Int,
+    ): Int =
+        (bytes[offset].toInt() and 0xFF) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 3].toInt() and 0xFF) shl 24)
 
-    private fun round(
-        state: IntArray,
-        m: IntArray,
-    ) {
-        g(state, 0, 4, 8, 12, m[0], m[1])
-        g(state, 1, 5, 9, 13, m[2], m[3])
-        g(state, 2, 6, 10, 14, m[4], m[5])
-        g(state, 3, 7, 11, 15, m[6], m[7])
-        g(state, 0, 5, 10, 15, m[8], m[9])
-        g(state, 1, 6, 11, 12, m[10], m[11])
-        g(state, 2, 7, 8, 13, m[12], m[13])
-        g(state, 3, 4, 9, 14, m[14], m[15])
-    }
-
-    private fun permute(m: IntArray): IntArray = IntArray(16) { m[MSG_PERMUTATION[it]] }
-
-    /** Returns the full 16-word compression output (the first 8 words are the chaining value). */
-    private fun compress(
-        chainingValue: IntArray,
-        blockWords: IntArray,
+    /**
+     * Compresses 16 message words (`m0..m15`) with chaining value at
+     * `cv[cvOff..cvOff+7]` and writes the resulting 8 chaining-value words
+     * to `out[outOff..outOff+7]` (supports `out === cv && outOff == cvOff`).
+     */
+    @Suppress("LongParameterList", "LongMethod")
+    private fun compressWordsToCv(
+        cv: IntArray,
+        cvOff: Int,
+        m0: Int,
+        m1: Int,
+        m2: Int,
+        m3: Int,
+        m4: Int,
+        m5: Int,
+        m6: Int,
+        m7: Int,
+        m8: Int,
+        m9: Int,
+        m10: Int,
+        m11: Int,
+        m12: Int,
+        m13: Int,
+        m14: Int,
+        m15: Int,
         counter: Long,
         blockLen: Int,
         flags: Int,
-    ): IntArray {
-        val state =
-            intArrayOf(
-                chainingValue[0],
-                chainingValue[1],
-                chainingValue[2],
-                chainingValue[3],
-                chainingValue[4],
-                chainingValue[5],
-                chainingValue[6],
-                chainingValue[7],
-                IV[0],
-                IV[1],
-                IV[2],
-                IV[3],
-                counter.toInt(),
-                (counter ushr 32).toInt(),
-                blockLen,
-                flags,
-            )
-        var m = blockWords
-        for (i in 0 until 7) {
-            round(state, m)
-            if (i < 6) m = permute(m)
-        }
-        for (i in 0 until 8) {
-            state[i] = state[i] xor state[i + 8]
-            state[i + 8] = state[i + 8] xor chainingValue[i]
-        }
-        return state
-    }
-
-    private fun wordsFromLittleEndian(
-        bytes: ByteArray,
-        offset: Int,
-        length: Int,
-    ): IntArray {
-        // The caller always supplies a 64-byte block; a short final block is
-        // zero-padded here rather than by the caller.
-        val words = IntArray(16)
-        for (i in 0 until 16) {
-            var w = 0
-            for (j in 0 until 4) {
-                val index = i * 4 + j
-                val byte = if (index < length) bytes[offset + index].toInt() and 0xFF else 0
-                w = w or (byte shl (8 * j))
-            }
-            words[i] = w
-        }
-        return words
-    }
-
-    // ------------------------------------------------------------------
-    // Chunk / parent / root outputs
-    // ------------------------------------------------------------------
-
-    private class Output(
-        val inputChainingValue: IntArray,
-        val blockWords: IntArray,
-        val counter: Long,
-        val blockLen: Int,
-        val flags: Int,
+        out: IntArray,
+        outOff: Int,
     ) {
-        fun chainingValue(): IntArray = compress(inputChainingValue, blockWords, counter, blockLen, flags).copyOf(8)
+        var s0 = cv[cvOff]
+        var s1 = cv[cvOff + 1]
+        var s2 = cv[cvOff + 2]
+        var s3 = cv[cvOff + 3]
+        var s4 = cv[cvOff + 4]
+        var s5 = cv[cvOff + 5]
+        var s6 = cv[cvOff + 6]
+        var s7 = cv[cvOff + 7]
+        var s8 = IV0
+        var s9 = IV1
+        var s10 = IV2
+        var s11 = IV3
+        var s12 = counter.toInt()
+        var s13 = (counter ushr 32).toInt()
+        var s14 = blockLen
+        var s15 = flags
 
-        /** The 32-byte root digest (the first output block, little-endian). */
-        fun rootBytes(): ByteArray {
-            val words = compress(inputChainingValue, blockWords, 0L, blockLen, flags or ROOT)
-            val out = ByteArray(32)
-            for (i in 0 until 8) {
-                val w = words[i]
-                out[i * 4] = (w and 0xFF).toByte()
-                out[i * 4 + 1] = ((w ushr 8) and 0xFF).toByte()
-                out[i * 4 + 2] = ((w ushr 16) and 0xFF).toByte()
-                out[i * 4 + 3] = ((w ushr 24) and 0xFF).toByte()
-            }
-            return out
-        }
+        // Round 0: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+        s0 = s0 + s4 + m0
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m1
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m2
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m3
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m4
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m5
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 = Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m6
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m7
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 = Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m8
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m9
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 = Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m10
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m11
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m12
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 =
+            Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m13
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m14
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 =
+            Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m15
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        // Round 1: 2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8
+        s0 = s0 + s4 + m2
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m6
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m3
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m10
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m7
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m0
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 = Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m4
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m13
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m1
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m11
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m12
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m5
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 = Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m9
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m14
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m15
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 =
+            Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m8
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        // Round 2: 3,4,10,12,13,2,7,14,6,5,9,0,11,15,8,1
+        s0 = s0 + s4 + m3
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m4
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m10
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 =
+            Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m12
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m13
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m2
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 = Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m7
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m14
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m6
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m5
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 = Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m9
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m0
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 = Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m11
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 =
+            Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m15
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m8
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m1
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        // Round 3: 10,7,12,9,14,3,13,15,4,0,11,2,5,8,1,6
+        s0 = s0 + s4 + m10
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 =
+            Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m7
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m12
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 =
+            Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m9
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m14
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m3
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 = Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m13
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m15
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m4
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m0
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 = Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m11
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m2
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 = Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m5
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m8
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m1
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m6
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        // Round 4: 12,13,9,11,15,10,14,8,7,2,5,3,0,1,6,4
+        s0 = s0 + s4 + m12
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 =
+            Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m13
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m9
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m11
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m15
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m10
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m14
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m8
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 = Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m7
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m2
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 = Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m5
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m3
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 = Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m0
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m1
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m6
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m4
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        // Round 5: 9,14,11,5,8,12,15,1,13,3,0,10,2,6,4,7
+        s0 = s0 + s4 + m9
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m14
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m11
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 =
+            Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m5
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m8
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m12
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m15
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m1
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 = Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m13
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m3
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 = Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m0
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m10
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m2
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m6
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m4
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m7
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        // Round 6: 11,15,5,0,1,9,8,6,14,10,2,12,3,4,7,13
+        s0 = s0 + s4 + m11
+        s12 = Integer.rotateRight(s12 xor s0, 16)
+        s8 += s12
+        s4 =
+            Integer.rotateRight(s4 xor s8, 12)
+        s0 = s0 + s4 + m15
+        s12 = Integer.rotateRight(s12 xor s0, 8)
+        s8 += s12
+        s4 = Integer.rotateRight(s4 xor s8, 7)
+        s1 = s1 + s5 + m5
+        s13 = Integer.rotateRight(s13 xor s1, 16)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 12)
+        s1 = s1 + s5 + m0
+        s13 = Integer.rotateRight(s13 xor s1, 8)
+        s9 += s13
+        s5 = Integer.rotateRight(s5 xor s9, 7)
+        s2 = s2 + s6 + m1
+        s14 = Integer.rotateRight(s14 xor s2, 16)
+        s10 += s14
+        s6 =
+            Integer.rotateRight(s6 xor s10, 12)
+        s2 = s2 + s6 + m9
+        s14 = Integer.rotateRight(s14 xor s2, 8)
+        s10 += s14
+        s6 = Integer.rotateRight(s6 xor s10, 7)
+        s3 = s3 + s7 + m8
+        s15 = Integer.rotateRight(s15 xor s3, 16)
+        s11 += s15
+        s7 =
+            Integer.rotateRight(s7 xor s11, 12)
+        s3 = s3 + s7 + m6
+        s15 = Integer.rotateRight(s15 xor s3, 8)
+        s11 += s15
+        s7 = Integer.rotateRight(s7 xor s11, 7)
+        s0 = s0 + s5 + m14
+        s15 = Integer.rotateRight(s15 xor s0, 16)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 12)
+        s0 = s0 + s5 + m10
+        s15 = Integer.rotateRight(s15 xor s0, 8)
+        s10 += s15
+        s5 =
+            Integer.rotateRight(s5 xor s10, 7)
+        s1 = s1 + s6 + m2
+        s12 = Integer.rotateRight(s12 xor s1, 16)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 12)
+        s1 = s1 + s6 + m12
+        s12 = Integer.rotateRight(s12 xor s1, 8)
+        s11 += s12
+        s6 =
+            Integer.rotateRight(s6 xor s11, 7)
+        s2 = s2 + s7 + m3
+        s13 = Integer.rotateRight(s13 xor s2, 16)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 12)
+        s2 = s2 + s7 + m4
+        s13 = Integer.rotateRight(s13 xor s2, 8)
+        s8 += s13
+        s7 = Integer.rotateRight(s7 xor s8, 7)
+        s3 = s3 + s4 + m7
+        s14 = Integer.rotateRight(s14 xor s3, 16)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 12)
+        s3 = s3 + s4 + m13
+        s14 = Integer.rotateRight(s14 xor s3, 8)
+        s9 += s14
+        s4 = Integer.rotateRight(s4 xor s9, 7)
+
+        out[outOff] = s0 xor s8
+        out[outOff + 1] = s1 xor s9
+        out[outOff + 2] = s2 xor s10
+        out[outOff + 3] = s3 xor s11
+        out[outOff + 4] = s4 xor s12
+        out[outOff + 5] = s5 xor s13
+        out[outOff + 6] = s6 xor s14
+        out[outOff + 7] = s7 xor s15
     }
 
-    private fun parentOutput(
-        leftCv: IntArray,
-        rightCv: IntArray,
-    ): Output {
-        val blockWords = IntArray(16)
-        leftCv.copyInto(blockWords, 0)
-        rightCv.copyInto(blockWords, 8)
-        return Output(
-            inputChainingValue = IV,
-            blockWords = blockWords,
-            counter = 0L,
-            blockLen = BLOCK_LEN,
-            flags = PARENT,
+    private fun compressBlockBytes(
+        cv: IntArray,
+        cvOff: Int,
+        block: ByteArray,
+        blockOff: Int,
+        counter: Long,
+        blockLen: Int,
+        flags: Int,
+        out: IntArray,
+        outOff: Int,
+    ) {
+        compressWordsToCv(
+            cv = cv,
+            cvOff = cvOff,
+            m0 = readLeInt(block, blockOff),
+            m1 = readLeInt(block, blockOff + 4),
+            m2 = readLeInt(block, blockOff + 8),
+            m3 = readLeInt(block, blockOff + 12),
+            m4 = readLeInt(block, blockOff + 16),
+            m5 = readLeInt(block, blockOff + 20),
+            m6 = readLeInt(block, blockOff + 24),
+            m7 = readLeInt(block, blockOff + 28),
+            m8 = readLeInt(block, blockOff + 32),
+            m9 = readLeInt(block, blockOff + 36),
+            m10 = readLeInt(block, blockOff + 40),
+            m11 = readLeInt(block, blockOff + 44),
+            m12 = readLeInt(block, blockOff + 48),
+            m13 = readLeInt(block, blockOff + 52),
+            m14 = readLeInt(block, blockOff + 56),
+            m15 = readLeInt(block, blockOff + 60),
+            counter = counter,
+            blockLen = blockLen,
+            flags = flags,
+            out = out,
+            outOff = outOff,
         )
     }
 
-    // ------------------------------------------------------------------
-    // Streaming hasher
-    // ------------------------------------------------------------------
+    private val IV: IntArray = intArrayOf(IV0, IV1, IV2, IV3, IV4, IV5, IV6, IV7)
 
-    /** The 1 KiB chunk currently being filled. */
-    private class ChunkState(
-        val chunkCounter: Long,
+    private fun compressParent(
+        left: IntArray,
+        leftOff: Int,
+        right: IntArray,
+        rightOff: Int,
+        flags: Int,
+        out: IntArray,
+        outOff: Int,
     ) {
-        var cv: IntArray = IV
-        val block: ByteArray = ByteArray(BLOCK_LEN)
-        var blockLen: Int = 0
-        var blocksCompressed: Int = 0
+        compressWordsToCv(
+            cv = IV,
+            cvOff = 0,
+            m0 = left[leftOff],
+            m1 = left[leftOff + 1],
+            m2 = left[leftOff + 2],
+            m3 = left[leftOff + 3],
+            m4 = left[leftOff + 4],
+            m5 = left[leftOff + 5],
+            m6 = left[leftOff + 6],
+            m7 = left[leftOff + 7],
+            m8 = right[rightOff],
+            m9 = right[rightOff + 1],
+            m10 = right[rightOff + 2],
+            m11 = right[rightOff + 3],
+            m12 = right[rightOff + 4],
+            m13 = right[rightOff + 5],
+            m14 = right[rightOff + 6],
+            m15 = right[rightOff + 7],
+            counter = 0L,
+            blockLen = BLOCK_LEN,
+            flags = flags,
+            out = out,
+            outOff = outOff,
+        )
+    }
 
-        fun length(): Int = BLOCK_LEN * blocksCompressed + blockLen
-
-        private fun startFlag(): Int = if (blocksCompressed == 0) CHUNK_START else 0
-
-        fun update(
-            input: ByteArray,
-            from: Int,
-            count: Int,
-        ) {
-            var offset = from
-            var remaining = count
-            while (remaining > 0) {
-                if (blockLen == BLOCK_LEN) {
-                    cv =
-                        compress(
-                            cv,
-                            wordsFromLittleEndian(block, 0, BLOCK_LEN),
-                            chunkCounter,
-                            BLOCK_LEN,
-                            startFlag(),
-                        ).copyOf(8)
-                    blocksCompressed++
-                    blockLen = 0
-                    block.fill(0)
-                }
-                val take = minOf(BLOCK_LEN - blockLen, remaining)
-                input.copyInto(block, blockLen, offset, offset + take)
-                blockLen += take
-                offset += take
-                remaining -= take
-            }
+    /** Compresses a complete 1024-byte chunk directly from [input] at [offset] into `out[outOff..outOff+7]`. */
+    private fun compressFullChunk(
+        input: ByteArray,
+        offset: Int,
+        chunkCounter: Long,
+        out: IntArray,
+        outOff: Int,
+    ) {
+        // Block 0 (CHUNK_START)
+        compressBlockBytes(IV, 0, input, offset, chunkCounter, BLOCK_LEN, CHUNK_START, out, outOff)
+        // Blocks 1..14
+        var pos = offset + BLOCK_LEN
+        for (blockIdx in 1 until 15) {
+            compressBlockBytes(out, outOff, input, pos, chunkCounter, BLOCK_LEN, 0, out, outOff)
+            pos += BLOCK_LEN
         }
+        // Block 15 (CHUNK_END)
+        compressBlockBytes(out, outOff, input, pos, chunkCounter, BLOCK_LEN, CHUNK_END, out, outOff)
+    }
 
-        fun output(): Output =
-            Output(
-                inputChainingValue = cv,
-                blockWords = wordsFromLittleEndian(block, 0, blockLen),
-                counter = chunkCounter,
-                blockLen = blockLen,
-                flags = startFlag() or CHUNK_END,
-            )
+    private fun wordsToBytes(words: IntArray): ByteArray {
+        val out = ByteArray(32)
+        for (i in 0 until 8) {
+            val w = words[i]
+            out[i * 4] = (w and 0xFF).toByte()
+            out[i * 4 + 1] = ((w ushr 8) and 0xFF).toByte()
+            out[i * 4 + 2] = ((w ushr 16) and 0xFF).toByte()
+            out[i * 4 + 3] = ((w ushr 24) and 0xFF).toByte()
+        }
+        return out
     }
 
     /**
@@ -300,18 +763,30 @@ public object Blake3 {
      * pieces, then take the digest with [digest] / [hex]; the result depends
      * only on the concatenated bytes, never on how they were split.
      *
-     * This exists so a document's revision hash can be computed without ever
-     * holding a second copy of its body in memory (see [RevisionHashing]) —
-     * importing a 10 MB text file must not allocate 10 MB extra just to
-     * address it. A hasher is not thread-safe.
+     * Zero allocations during [update]; not thread-safe.
      */
     public class Hasher {
-        private var chunk: ChunkState = ChunkState(0L)
+        private val chunkCv: IntArray = IV.copyOf()
+        private var chunkCounter: Long = 0L
+        private val block: ByteArray = ByteArray(BLOCK_LEN)
+        private var blockLen: Int = 0
+        private var blocksCompressed: Int = 0
 
-        // BLAKE3's chaining-value stack. 54 entries is the spec's bound:
-        // one per bit of the maximum 2^54-chunk input.
-        private val cvStack: Array<IntArray?> = arrayOfNulls(54)
+        // Flat chaining-value stack: 54 entries × 8 Int words.
+        private val cvStack: IntArray = IntArray(54 * 8)
         private var cvStackLen: Int = 0
+        private val scratchCv: IntArray = IntArray(8)
+
+        private fun chunkLength(): Int = BLOCK_LEN * blocksCompressed + blockLen
+
+        private fun resetChunk(newCounter: Long) {
+            IV.copyInto(chunkCv)
+            chunkCounter = newCounter
+            blockLen = 0
+            blocksCompressed = 0
+        }
+
+        private fun startFlag(): Int = if (blocksCompressed == 0) CHUNK_START else 0
 
         public fun update(input: ByteArray): Hasher = update(input, 0, input.size)
 
@@ -323,56 +798,147 @@ public object Blake3 {
             var offset = from
             var remaining = count
             while (remaining > 0) {
-                if (chunk.length() == CHUNK_LEN) {
-                    val cv = chunk.output().chainingValue()
-                    val totalChunks = chunk.chunkCounter + 1
-                    addChunkChainingValue(cv, totalChunks)
-                    chunk = ChunkState(totalChunks)
+                val curLen = chunkLength()
+                if (curLen == CHUNK_LEN) {
+                    // Finalize the full buffered chunk (blockLen == BLOCK_LEN, blocksCompressed == 15).
+                    compressBlockBytes(
+                        chunkCv,
+                        0,
+                        block,
+                        0,
+                        chunkCounter,
+                        BLOCK_LEN,
+                        CHUNK_END,
+                        scratchCv,
+                        0,
+                    )
+                    val totalChunks = chunkCounter + 1L
+                    addChunkChainingValue(scratchCv, totalChunks)
+                    resetChunk(totalChunks)
                 }
-                val take = minOf(CHUNK_LEN - chunk.length(), remaining)
-                chunk.update(input, offset, take)
-                offset += take
+
+                // Fast path: full 1 KiB chunks directly from input without copying.
+                // Stop before consuming the very last chunk of a single-chunk input until more bytes arrive,
+                // i.e. strictly `remaining > CHUNK_LEN` leaves the last chunk in `chunk` for ROOT finalization.
+                if (chunkLength() == 0 && remaining > CHUNK_LEN) {
+                    while (remaining > CHUNK_LEN) {
+                        compressFullChunk(input, offset, chunkCounter, scratchCv, 0)
+                        val totalChunks = chunkCounter + 1L
+                        addChunkChainingValue(scratchCv, totalChunks)
+                        chunkCounter = totalChunks
+                        offset += CHUNK_LEN
+                        remaining -= CHUNK_LEN
+                    }
+                    // Ensure chunkCv is IV for the trailing partial/final chunk.
+                    IV.copyInto(chunkCv)
+                    blockLen = 0
+                    blocksCompressed = 0
+                    continue
+                }
+
+                val take = minOf(CHUNK_LEN - chunkLength(), remaining)
+                var chunkRem = take
+                while (chunkRem > 0) {
+                    if (blockLen == BLOCK_LEN) {
+                        compressBlockBytes(
+                            chunkCv,
+                            0,
+                            block,
+                            0,
+                            chunkCounter,
+                            BLOCK_LEN,
+                            startFlag(),
+                            chunkCv,
+                            0,
+                        )
+                        blocksCompressed++
+                        blockLen = 0
+                    }
+                    // Full-block fast path directly from input when block buffer is empty and more bytes remain in this chunk.
+                    if (blockLen == 0 && chunkRem > BLOCK_LEN) {
+                        compressBlockBytes(
+                            chunkCv,
+                            0,
+                            input,
+                            offset,
+                            chunkCounter,
+                            BLOCK_LEN,
+                            startFlag(),
+                            chunkCv,
+                            0,
+                        )
+                        blocksCompressed++
+                        offset += BLOCK_LEN
+                        chunkRem -= BLOCK_LEN
+                    } else {
+                        val copyLen = minOf(BLOCK_LEN - blockLen, chunkRem)
+                        input.copyInto(block, blockLen, offset, offset + copyLen)
+                        blockLen += copyLen
+                        offset += copyLen
+                        chunkRem -= copyLen
+                    }
+                }
                 remaining -= take
             }
             return this
         }
 
-        /** The 32-byte digest of everything fed so far. */
+        /** The 32-byte digest of everything fed so far (non-destructive). */
         public fun digest(): ByteArray {
-            var output = chunk.output()
-            var remaining = cvStackLen
-            while (remaining > 0) {
-                remaining--
-                output = parentOutput(requireNotNull(cvStack[remaining]), output.chainingValue())
+            val paddedBlock = ByteArray(BLOCK_LEN)
+            if (blockLen > 0) block.copyInto(paddedBlock, 0, 0, blockLen)
+            val resultWords = IntArray(8)
+            val finalFlags = startFlag() or CHUNK_END
+            if (cvStackLen == 0) {
+                compressBlockBytes(
+                    chunkCv,
+                    0,
+                    paddedBlock,
+                    0,
+                    chunkCounter,
+                    blockLen,
+                    finalFlags or ROOT,
+                    resultWords,
+                    0,
+                )
+                return wordsToBytes(resultWords)
             }
-            return output.rootBytes()
+            compressBlockBytes(
+                chunkCv,
+                0,
+                paddedBlock,
+                0,
+                chunkCounter,
+                blockLen,
+                finalFlags,
+                resultWords,
+                0,
+            )
+            var remaining = cvStackLen
+            while (remaining > 1) {
+                remaining--
+                compressParent(cvStack, remaining * 8, resultWords, 0, PARENT, resultWords, 0)
+            }
+            compressParent(cvStack, 0, resultWords, 0, PARENT or ROOT, resultWords, 0)
+            return wordsToBytes(resultWords)
         }
 
         /** Lowercase hex of [digest] — 64 characters. */
         public fun hex(): String = toHex(digest())
 
-        /**
-         * Merges [newCv] into the stack. The trailing zero bits of
-         * [totalChunks] say how many completed left subtrees this new chunk
-         * finishes off, so the loop pops and combines exactly that many
-         * nodes — the spec's left-complete tree, built bottom-up without
-         * ever holding the whole input.
-         */
         private fun addChunkChainingValue(
             newCv: IntArray,
             totalChunks: Long,
         ) {
-            var cv = newCv
+            newCv.copyInto(scratchCv, 0, 0, 8)
             var total = totalChunks
             while (total and 1L == 0L) {
                 cvStackLen--
-                cv = parentOutput(requireNotNull(cvStack[cvStackLen]), cv).chainingValue()
+                compressParent(cvStack, cvStackLen * 8, scratchCv, 0, PARENT, scratchCv, 0)
                 total = total shr 1
             }
-            cvStack[cvStackLen] = cv
+            scratchCv.copyInto(cvStack, cvStackLen * 8, 0, 8)
             cvStackLen++
         }
     }
-
-    private fun Int.rotateRight(bits: Int): Int = (this ushr bits) or (this shl (32 - bits))
 }

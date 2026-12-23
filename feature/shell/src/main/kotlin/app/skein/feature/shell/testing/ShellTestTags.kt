@@ -103,4 +103,7 @@ object ShellTestTags {
 
     /** User-facing message after a failed restore attempt. */
     const val VAULT_RESTORE_MESSAGE = "vault_restore_message"
+
+    /** skein-6b6x: triggers `UnlockManager.recoverAndRewrap` from [VaultFactorRecoveryScreen]. */
+    const val VAULT_RECOVERY_REPAIR_BUTTON = "vault_recovery_repair_button"
 }

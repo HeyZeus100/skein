@@ -27,6 +27,7 @@ import app.skein.core.model.AnswerScope
 import app.skein.core.model.AssembledPrompt
 import app.skein.core.model.ContextualRetrievalService
 import app.skein.core.model.DocId
+import app.skein.core.model.DocumentKind
 import app.skein.core.model.InferenceEngine
 import app.skein.core.model.InferenceException
 import app.skein.core.model.Message
@@ -290,6 +291,164 @@ public class SendPipeline(
         onDone: (StopReason) -> Unit,
     ): Flow<Segment> = execute({ turn }, onContext, onDone, persist = false)
 
+    /**
+     * Memory-only temporary/incognito chat execution (skein-4v3c).
+     *
+     * Never writes documents, messages, drafts, citations, or follow-up state to
+     * [vaultRepository]. Shares the single engine gate, optional read-only
+     * Knowledge retrieval, exact prompt budgeting, streaming, and citation
+     * parsing.
+     */
+    public fun runEphemeral(
+        priorHistory: List<Message>,
+        text: String,
+        spaceId: PersonaId?,
+        answerScope: AnswerScope,
+        modelId: ModelId? = null,
+        onActivity: (List<TurnActivityStep>) -> Unit = {},
+        onCitations: (Map<Int, Retrieved>) -> Unit = {},
+        onDone: (StopReason) -> Unit = {},
+    ): Flow<Segment> =
+        channelFlow {
+            if (!turnGate.tryLock()) throw InferenceException.Busy()
+            preparationCancelled = false
+            try {
+                val persona =
+                    if (spaceId == null) {
+                        personaProvider()
+                    } else {
+                        personaById?.invoke(spaceId) ?: personaProvider()?.takeIf { it.id == spaceId }
+                    }
+                val selection =
+                    selectModelForChat?.invoke(persona, modelId) ?: selectModel?.invoke(persona)
+                when {
+                    selection != null -> selection.prepare()
+                    prepareModel != null -> prepareModel.invoke(persona)
+                    else -> warmUp()
+                }
+                if (preparationCancelled) throw CancellationException("ephemeral prompt preparation cancelled")
+                val activitySteps = mutableListOf<TurnActivityStep>()
+                val retrievalStart = System.nanoTime()
+                val retrieved =
+                    if (answerScope == AnswerScope.KNOWLEDGE) {
+                        retrievalService.retrieveContext(text, RETRIEVAL_K, persona?.id)
+                    } else {
+                        emptyList()
+                    }
+                if (answerScope == AnswerScope.KNOWLEDGE) {
+                    val retrievalMs = (System.nanoTime() - retrievalStart) / 1_000_000L
+                    val uniqueDocs = retrieved.map { it.docTitle }.distinct()
+                    activitySteps +=
+                        TurnActivityStep(
+                            label = "Searched Knowledge",
+                            detail =
+                                if (retrieved.isEmpty()) {
+                                    "no matching notes"
+                                } else {
+                                    val docsWord = if (uniqueDocs.size == 1) "note" else "notes"
+                                    val passWord = if (retrieved.size == 1) "passage" else "passages"
+                                    "${uniqueDocs.size} $docsWord · ${retrieved.size} $passWord"
+                                },
+                            durationMs = retrievalMs,
+                            succeeded = retrieved.isNotEmpty(),
+                            sources = uniqueDocs,
+                        )
+                }
+                currentCoroutineContext().ensureActive()
+                if (preparationCancelled) throw CancellationException("ephemeral prompt preparation cancelled")
+                val params = samplingParams()
+                val budget = budgetFor(params.maxTokens, AnswerPolicy.systemPrompt(persona, answerScope))
+                val assembled =
+                    if (measurePrompt != null) {
+                        ExactPromptAssembler(promptAssembler) { prompt, sampling ->
+                            if (preparationCancelled) {
+                                throw CancellationException(
+                                    "ephemeral prompt preparation cancelled",
+                                )
+                            }
+                            measurePrompt.invoke(prompt, sampling).also {
+                                if (preparationCancelled) {
+                                    throw CancellationException("ephemeral prompt preparation cancelled")
+                                }
+                            }
+                        }.assemble(persona, priorHistory, retrieved, text, budget, countTokens, answerScope, params)
+                    } else {
+                        promptAssembler.assemble(
+                            persona,
+                            priorHistory,
+                            retrieved,
+                            text,
+                            budget,
+                            countTokens,
+                            answerScope,
+                        )
+                    }
+                if (preparationCancelled) throw CancellationException("ephemeral prompt preparation cancelled")
+                onActivity(activitySteps.toList())
+                onCitations(assembled.citations)
+                val noEvidence =
+                    answerScope == AnswerScope.KNOWLEDGE &&
+                        !retrievalService.acceptsEvidence(text, assembled.citations.values.toList())
+                if (noEvidence) {
+                    send(Segment.Text(NO_KNOWLEDGE_EVIDENCE))
+                    onDone(StopReason.EOS)
+                    return@channelFlow
+                }
+                val parser = CitationParser(assembled.citations)
+                val pending = mutableListOf<Segment>()
+                val pendingLock = Mutex()
+                var doneReason: StopReason? = null
+
+                suspend fun drainPending() {
+                    val batch =
+                        pendingLock.withLock {
+                            if (pending.isEmpty()) return@withLock null
+                            pending.toList().also { pending.clear() }
+                        } ?: return
+                    val buf = StringBuilder()
+                    for (segment in batch) {
+                        when (segment) {
+                            is Segment.Text -> buf.append(segment.text)
+                            is Segment.Citation -> {
+                                if (buf.isNotEmpty()) {
+                                    send(Segment.Text(buf.toString()))
+                                    buf.setLength(0)
+                                }
+                                send(segment)
+                            }
+                        }
+                    }
+                    if (buf.isNotEmpty()) send(Segment.Text(buf.toString()))
+                }
+                val ticker =
+                    launch {
+                        while (isActive) {
+                            delay(coalesceInterval)
+                            drainPending()
+                        }
+                    }
+                try {
+                    engine.stream(assembled.prompt, params).collect { token ->
+                        when (token) {
+                            is Token.Text -> {
+                                val segments = parser.push(token.text) + parser.drainReadyText()
+                                if (segments.isNotEmpty()) pendingLock.withLock { pending += segments }
+                            }
+                            is Token.Done -> doneReason = token.reason
+                        }
+                    }
+                } finally {
+                    ticker.cancel()
+                }
+                val trailing = parser.flush()
+                if (trailing.isNotEmpty()) pendingLock.withLock { pending += trailing }
+                drainPending()
+                onDone(doneReason ?: StopReason.EOS)
+            } finally {
+                turnGate.unlock()
+            }
+        }.buffer(Channel.UNLIMITED)
+
     internal fun finalizer(): TurnFinalizer = TurnFinalizer(vaultRepository)
 
     internal fun publishOutcome(
@@ -386,13 +545,18 @@ public class SendPipeline(
                 val activitySteps = mutableListOf<TurnActivityStep>()
                 val threadRefStart = System.nanoTime()
                 val threadRefPassages =
-                    runCatching {
+                    try {
                         resolveThreadReferencePassages(
                             vaultRepository,
                             chatDocId,
+                            persona?.id,
                             text,
                         )
-                    }.getOrDefault(emptyList())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 if (threadRefPassages.isNotEmpty()) {
                     val threadRefMs = (System.nanoTime() - threadRefStart) / 1_000_000L
                     activitySteps +=
@@ -469,11 +633,13 @@ public class SendPipeline(
                         ).isContextCurrent(contextRequest, assembled.citations.values.toList())
                 currentCoroutineContext().ensureActive()
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
+                val hasSurvivingThreadRef =
+                    assembled.citations.values.any { it.sourceKind == DocumentKind.CHAT }
                 val noEvidence =
                     !contextCurrent ||
                         (
                             answerScope == AnswerScope.KNOWLEDGE &&
-                                threadRefPassages.isEmpty() &&
+                                !hasSurvivingThreadRef &&
                                 !retrievalService.acceptsEvidence(text, assembled.citations.values.toList())
                         )
                 // A supporting tail chunk can be removed by either budget pass.

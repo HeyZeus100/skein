@@ -139,4 +139,19 @@ class ApprovedExtraWorkTest {
         assertFalse('\n' in title)
         assertEquals("Extra work: lobby", sparse.copy(change = " ", location = "lobby").title())
     }
+
+    @Test
+    fun `wikilink brackets inside notes, quotes, and values are neutralized`() {
+        val record =
+            sparse.copy(
+                note = "See [[Secret Plan]] and [[[Triple]]] plus [[Spec#Section|Alias]].",
+                change = "Check [[Secret Plan]]",
+                quotes = mapOf("change" to "See [[Secret Plan]]"),
+            )
+        val md = record.toMarkdown()
+        assertFalse("Saved record must contain no raw [[ tokens", "[[" in md)
+        assertFalse("Saved record must contain no raw ]] tokens", "]]" in md)
+        assertTrue("Visual content stays intact", "Secret Plan" in md)
+        assertTrue("Escaped bracket preserves CommonMark literal rendering", """[\[Secret Plan]\]""" in md)
+    }
 }

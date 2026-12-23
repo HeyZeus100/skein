@@ -35,6 +35,19 @@ sealed interface ChatOutcome {
     ) : ChatOutcome
 }
 
+/** Outcome of a lightweight Mac gateway reachability probe (`GET /`). Never carries vault data. */
+sealed interface MacHealthOutcome {
+    data object Reachable : MacHealthOutcome
+
+    data class Unreachable(
+        val reason: String,
+    ) : MacHealthOutcome
+
+    data class Refused(
+        val httpStatus: Int,
+    ) : MacHealthOutcome
+}
+
 /** Sends one multi-turn chat request to the user's configured Mac gateway. */
 fun interface RemoteChatClient {
     suspend fun chat(
@@ -43,4 +56,22 @@ fun interface RemoteChatClient {
         maxTokens: Int,
         contextTokens: Int,
     ): ChatOutcome
+
+    /**
+     * Streams one multi-turn chat turn token-by-token via [onToken] as NDJSON chunks arrive.
+     * Default falls back to single-shot [chat] for test doubles.
+     */
+    suspend fun chatStream(
+        messages: List<OllamaMessage>,
+        temperature: Float,
+        maxTokens: Int,
+        contextTokens: Int,
+        onToken: suspend (String) -> Unit,
+    ): ChatOutcome {
+        val outcome = chat(messages, temperature, maxTokens, contextTokens)
+        if (outcome is ChatOutcome.Success && outcome.content.isNotEmpty()) {
+            onToken(outcome.content)
+        }
+        return outcome
+    }
 }

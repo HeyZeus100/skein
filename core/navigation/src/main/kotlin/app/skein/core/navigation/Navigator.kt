@@ -99,6 +99,10 @@ class Navigator(
         }
     }
 
+    /** Opens a memory-only temporary/incognito chat that is never saved and clears on lock (skein-4v3c). */
+    fun openTempChat(state: SkeinNavigationState): SkeinNavigationState =
+        open(state, null, TransientKind.TEMP_CHAT, TEMP_CHAT_RAW_ID, null, OpenMode.GO_TO)
+
     /** Model details: go to ("Manage models ›") or follow ("Model details ›" in the Model sheet). */
     fun openModel(
         state: SkeinNavigationState,
@@ -325,6 +329,10 @@ class Navigator(
             OpenMode.GO_TO -> goTo(next, key)
             OpenMode.FOLLOW -> follow(next, key)
         }
+    }
+
+    private companion object {
+        const val TEMP_CHAT_RAW_ID = "temp-chat"
     }
 }
 

@@ -34,8 +34,11 @@ import app.skein.core.navigation.NewNoteKey
 import app.skein.core.navigation.SettingsCategory
 import app.skein.core.navigation.SettingsCategoryKey
 import app.skein.core.navigation.SkeinId
+import app.skein.core.navigation.TransientKey
+import app.skein.core.navigation.TransientKind
 import app.skein.core.navigation.destination
 import app.skein.edition.EditionOverlay
+import app.skein.edition.editionCommands
 import app.skein.feature.chat.ChatBranching
 import app.skein.feature.chat.ChatKnowledge
 import app.skein.feature.chat.ChatModelChoice
@@ -251,6 +254,7 @@ internal fun NavShell(
             onDelete = deletions.coordinator::request,
             onRenameChat = threadActions::requestRename,
             onSnoozeChat = threadActions::requestSnooze,
+            tempChat = models?.tempChat,
         )
     val folderImport = rememberFolderImportControls(personas)
     val settings =
@@ -264,37 +268,34 @@ internal fun NavShell(
     val commandScope = rememberCoroutineScope()
     val activeChatId =
         if (shell.nav.topLevel == Destination.CHAT) {
-            shell.nav.stack(Destination.CHAT).firstNotNullOfOrNull { (it as? ChatKey)?.chatId?.value }
+            shell.nav
+                .stack(Destination.CHAT)
+                .lastOrNull { key ->
+                    key is ChatKey || (key is TransientKey && key.kind == TransientKind.CHAT)
+                }?.let { key ->
+                    when (key) {
+                        is ChatKey -> key.chatId.value
+                        is TransientKey -> shell.nav.rawIdOf(key)
+                        else -> null
+                    }
+                }
         } else {
             null
         }
-    val skillNotes by remember(session.repository) {
-        session.repository.observeTimeline(TimelineFilter(kinds = setOf(DocumentKind.NOTE)), limit = 200)
+    val activeSpaceId = shell.nav.space?.value ?: defaultSpaceId
+    val skillNotes by remember(session.repository, activeSpaceId) {
+        session.repository.observeTimeline(
+            TimelineFilter(personaId = activeSpaceId, kinds = setOf(DocumentKind.NOTE)),
+            limit = 200,
+        )
     }.collectAsState(emptyList())
-    val localSkills = remember(skillNotes) { LocalSkills.parseAll(skillNotes) }
+    val localSkills =
+        remember(skillNotes, activeSpaceId) {
+            LocalSkills.parseAll(skillNotes.filter { it.personaId == activeSpaceId })
+        }
     val commands =
         remember(shell, session.repository, activeChatId, localSkills, handoff, threadActions) {
             buildList {
-                localSkills.forEach { skill ->
-                    add(
-                        SkeinCommand(
-                            id = "skill-${skill.docId}",
-                            slash = skill.slash,
-                            title = skill.title,
-                            description = skill.description,
-                            icon = SkeinIcons.AiOutput,
-                            onRun = {
-                                if (activeChatId != null) {
-                                    handoff.putDraft(activeChatId, skill.promptTemplate)
-                                } else {
-                                    val draftId = SkeinId.random()
-                                    handoff.putDraft(draftId.value, skill.promptTemplate)
-                                    shell.navigate { goTo(it, NewChatKey(draftId)) }
-                                }
-                            },
-                        ),
-                    )
-                }
                 add(
                     SkeinCommand(
                         id = "new-chat",
@@ -303,6 +304,16 @@ internal fun NavShell(
                         description = "Start a fresh conversation",
                         icon = SkeinIcons.NewChat,
                         onRun = { shell.navigate { goTo(it, NewChatKey(SkeinId.random())) } },
+                    ),
+                )
+                add(
+                    SkeinCommand(
+                        id = "temp-chat",
+                        slash = "/temp",
+                        title = "Temporary chat",
+                        description = "Incognito chat — not saved, clears on close or lock",
+                        icon = SkeinIcons.Lock,
+                        onRun = { shell.navigate { openTempChat(it) } },
                     ),
                 )
                 add(
@@ -512,6 +523,27 @@ internal fun NavShell(
                         onRun = { shell.navigate { switchTo(it, Destination.SETTINGS) } },
                     ),
                 )
+                addAll(editionCommands())
+                localSkills.forEach { skill ->
+                    add(
+                        SkeinCommand(
+                            id = "skill-${skill.docId}",
+                            slash = skill.slash,
+                            title = skill.title,
+                            description = skill.description,
+                            icon = SkeinIcons.AiOutput,
+                            onRun = {
+                                if (activeChatId != null) {
+                                    handoff.putDraft(activeChatId, skill.promptTemplate)
+                                } else {
+                                    val draftId = SkeinId.random()
+                                    handoff.putDraft(draftId.value, skill.promptTemplate)
+                                    shell.navigate { goTo(it, NewChatKey(draftId)) }
+                                }
+                            },
+                        ),
+                    )
+                }
             }
         }
     val kinds =

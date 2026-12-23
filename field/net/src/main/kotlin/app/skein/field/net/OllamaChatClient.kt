@@ -3,6 +3,7 @@ package app.skein.field.net
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
@@ -60,6 +62,7 @@ class OllamaChatClient internal constructor(
         val io = Dispatchers.IO.asExecutor()
         return suspendCancellableCoroutine { continuation ->
             io.execute {
+                if (!continuation.isActive) return@execute
                 continuation.resumeWith(
                     runCatching {
                         val connection = open()
@@ -81,6 +84,38 @@ class OllamaChatClient internal constructor(
         }
     }
 
+    /** Lightweight reachability probe (`GET /`) to verify the Mac gateway is awake over Tailscale. */
+    suspend fun checkHealth(): MacHealthOutcome {
+        val io = Dispatchers.IO.asExecutor()
+        return suspendCancellableCoroutine { continuation ->
+            io.execute {
+                if (!continuation.isActive) return@execute
+                continuation.resumeWith(
+                    runCatching {
+                        val connection = openHealth()
+                        continuation.invokeOnCancellation { io.execute { connection.disconnect() } }
+                        try {
+                            if (!continuation.isActive) throw IOException("cancelled")
+                            val status = connection.responseCode
+                            if (status in HTTP_SUCCESS) {
+                                connection.inputStream.use(::readCapped)
+                                MacHealthOutcome.Reachable
+                            } else {
+                                MacHealthOutcome.Refused(status)
+                            }
+                        } catch (e: HttpRetryException) {
+                            MacHealthOutcome.Refused(e.responseCode())
+                        } catch (e: IOException) {
+                            MacHealthOutcome.Unreachable(describe(e))
+                        } finally {
+                            connection.disconnect()
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     override suspend fun chat(
         messages: List<OllamaMessage>,
         temperature: Float,
@@ -89,12 +124,13 @@ class OllamaChatClient internal constructor(
     ): ChatOutcome {
         require(messages.isNotEmpty()) { "messages must not be empty" }
         val body =
-            chatRequestBody(messages, temperature, maxTokens, contextTokens)
+            chatRequestBody(messages, temperature, maxTokens, contextTokens, stream = false)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
         val io = Dispatchers.IO.asExecutor()
         return suspendCancellableCoroutine { continuation ->
             io.execute {
+                if (!continuation.isActive) return@execute
                 continuation.resumeWith(
                     runCatching {
                         val connection = open()
@@ -114,15 +150,51 @@ class OllamaChatClient internal constructor(
         }
     }
 
+    override suspend fun chatStream(
+        messages: List<OllamaMessage>,
+        temperature: Float,
+        maxTokens: Int,
+        contextTokens: Int,
+        onToken: suspend (String) -> Unit,
+    ): ChatOutcome {
+        require(messages.isNotEmpty()) { "messages must not be empty" }
+        val body =
+            chatRequestBody(messages, temperature, maxTokens, contextTokens, stream = true)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+        val io = Dispatchers.IO.asExecutor()
+        return suspendCancellableCoroutine { continuation ->
+            io.execute {
+                if (!continuation.isActive) return@execute
+                continuation.resumeWith(
+                    runCatching {
+                        val connection = open()
+                        continuation.invokeOnCancellation { io.execute { connection.disconnect() } }
+                        try {
+                            exchangeChatStream(connection, body, continuation, onToken)
+                        } catch (e: HttpRetryException) {
+                            ChatOutcome.Refused(e.responseCode())
+                        } catch (e: IOException) {
+                            ChatOutcome.Unreachable(describe(e))
+                        } finally {
+                            connection.disconnect()
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     private fun chatRequestBody(
         messages: List<OllamaMessage>,
         temperature: Float,
         maxTokens: Int,
         contextTokens: Int,
+        stream: Boolean,
     ): JsonObject =
         buildJsonObject {
             put("model", endpoint.model)
-            put("stream", false)
+            put("stream", stream)
             put("think", false)
             putJsonObject("options") {
                 put("temperature", temperature.coerceIn(0f, 2f))
@@ -178,6 +250,17 @@ class OllamaChatClient internal constructor(
         }
     }
 
+    private fun openHealth(): HttpURLConnection {
+        val url = URI("${endpoint.baseUrl}/").toURL()
+        return (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = connectTimeoutMillis
+            readTimeout = connectTimeoutMillis
+            endpoint.bearerToken?.let { setRequestProperty("Authorization", "Bearer $it") }
+        }
+    }
+
     private fun exchange(
         connection: HttpURLConnection,
         body: ByteArray,
@@ -216,6 +299,86 @@ class OllamaChatClient internal constructor(
             connection.inputStream.use(::readCapped)
                 ?: return ChatOutcome.Malformed("the response is too large")
         return readChatEnvelope(response)
+    }
+
+    private fun exchangeChatStream(
+        connection: HttpURLConnection,
+        body: ByteArray,
+        continuation: CancellableContinuation<*>,
+        onToken: suspend (String) -> Unit,
+    ): ChatOutcome {
+        connection.setFixedLengthStreamingMode(body.size)
+        connection.outputStream.use { output ->
+            if (!continuation.isActive) throw IOException("cancelled")
+            output.write(body)
+        }
+        val status = connection.responseCode
+        if (status !in HTTP_SUCCESS) return ChatOutcome.Refused(status)
+        return connection.inputStream.use { input ->
+            val full = StringBuilder()
+            val lineBuf = ByteArrayOutputStream()
+            val chunkBuf = ByteArray(STREAM_BUFFER_BYTES)
+            var totalBytes = 0
+            var sawDone = false
+            var promptTokens = 0
+            var generatedTokens = 0
+
+            fun handleLine(rawLine: String): ChatOutcome? {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) return null
+                val envelope = parseObject(trimmed) ?: return ChatOutcome.Malformed("the stream contains invalid JSON")
+                val message: JsonElement? = envelope["message"]
+                val content = (message as? JsonObject)?.get("content") as? JsonPrimitive
+                if (content != null && !content.isString) {
+                    return ChatOutcome.Malformed("the stream message content is invalid")
+                }
+                val delta = content?.content.orEmpty()
+                if (delta.isNotEmpty()) {
+                    full.append(delta)
+                    runBlocking { onToken(delta) }
+                }
+                val done = (envelope["done"] as? JsonPrimitive)?.booleanOrNull == true
+                if (done) {
+                    sawDone = true
+                    promptTokens = ((envelope["prompt_eval_count"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+                    generatedTokens = ((envelope["eval_count"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+                }
+                return null
+            }
+
+            while (!sawDone) {
+                if (!continuation.isActive) throw IOException("cancelled")
+                val count = input.read(chunkBuf)
+                if (count == -1) break
+                totalBytes += count
+                if (totalBytes > MAX_RESPONSE_BYTES) {
+                    return@use ChatOutcome.Malformed("the response is too large")
+                }
+                for (i in 0 until count) {
+                    val b = chunkBuf[i]
+                    if (b == '\n'.code.toByte()) {
+                        val err = handleLine(lineBuf.toString("UTF-8"))
+                        lineBuf.reset()
+                        if (err != null) return@use err
+                        if (sawDone) break
+                    } else {
+                        lineBuf.write(b.toInt())
+                    }
+                }
+            }
+            if (!sawDone && lineBuf.size() > 0) {
+                val err = handleLine(lineBuf.toString("UTF-8"))
+                if (err != null) return@use err
+            }
+            if (!sawDone) {
+                return@use ChatOutcome.Malformed("the stream ended early")
+            }
+            ChatOutcome.Success(
+                content = full.toString(),
+                promptTokens = promptTokens,
+                generatedTokens = generatedTokens,
+            )
+        }
     }
 
     private fun readChatEnvelope(response: String): ChatOutcome {
@@ -281,6 +444,7 @@ class OllamaChatClient internal constructor(
         const val MAX_PREDICT_TOKENS = 4096
         const val MAX_RESPONSE_BYTES = 1024 * 1024
         const val BUFFER_BYTES = 8 * 1024
+        const val STREAM_BUFFER_BYTES = 1024
         val HTTP_SUCCESS = 200..299
     }
 }

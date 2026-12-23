@@ -29,17 +29,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinOutlinedButton
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.model.AuthorizationToken
 import app.skein.core.vault.key.VaultKeyProvider
+import app.skein.core.vault.session.RecoveryOutcome
 import app.skein.core.vault.session.UnlockManager
 import app.skein.core.vault.session.UnlockOutcome
 import app.skein.core.vault.session.UnlockState
 import app.skein.feature.shell.testing.ShellTestTags
 
 /**
- * Explicit surviving-factor authentication after a known invalidation.
- * No setup, reset or rewrap is performed. The host keeps this screen mounted
- * during Unlocking while [UnlockManager.recoveryFactor] is non-null.
+ * Explicit surviving-factor recovery after a known Keystore invalidation
+ * (skein-6b6x). Supports unlocking with the surviving factor, optionally
+ * repairing/rewrapping the invalidated key ([allowRewrap]), and reaching the
+ * guarded two-step reset/restore flow ([onResetRequested]) whenever recovery
+ * cannot proceed — eliminating dead ends.
  */
 @Composable
 public fun VaultFactorRecoveryScreen(
@@ -47,6 +52,8 @@ public fun VaultFactorRecoveryScreen(
     onUnlocked: (AuthorizationToken) -> Unit,
     modifier: Modifier = Modifier,
     isDeviceLocked: (() -> Boolean)? = null,
+    allowRewrap: Boolean = false,
+    onResetRequested: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findFragmentActivity() }
@@ -55,6 +62,7 @@ public fun VaultFactorRecoveryScreen(
     val currentOnUnlocked by rememberUpdatedState(onUnlocked)
     val deviceLocked = remember(context, isDeviceLocked) { isDeviceLocked ?: { context.isDeviceLockedNow() } }
     var attempt by remember(unlockManager, activity) { mutableIntStateOf(0) }
+    var repairAttempt by remember(unlockManager, activity) { mutableIntStateOf(0) }
     var phase by remember(unlockManager, activity) { mutableStateOf(FactorRecoveryPhase.READY) }
     var message by remember(unlockManager, activity) { mutableStateOf<String?>(null) }
     val prompt =
@@ -66,6 +74,17 @@ public fun VaultFactorRecoveryScreen(
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText("Cancel")
                 .build()
+        }
+    val repairPrompt =
+        remember {
+            BiometricPrompt.PromptInfo
+                .Builder()
+                .setTitle("Repair Skein unlock key")
+                .setSubtitle("Confirm with your device unlock method to re-wrap your vault key")
+                .setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                ).build()
         }
 
     LaunchedEffect(unlockManager, activity, attempt) {
@@ -98,6 +117,33 @@ public fun VaultFactorRecoveryScreen(
                 message = "The existing key envelope is unavailable. Keep this vault and your recovery export."
             }
             else -> message = "Couldn't verify your identity. Your vault is unchanged."
+        }
+    }
+
+    LaunchedEffect(unlockManager, activity, repairAttempt) {
+        if (repairAttempt == 0 || activity == null) return@LaunchedEffect
+        val failed = failedFactor ?: return@LaunchedEffect
+        val survivor =
+            if (failed == VaultKeyProvider.Factor.BIOMETRIC) {
+                VaultKeyProvider.Factor.DEVICE_CREDENTIAL
+            } else {
+                VaultKeyProvider.Factor.BIOMETRIC
+            }
+        val outcome = unlockManager.recoverAndRewrap(activity, repairPrompt, survivor)
+        phase = FactorRecoveryPhase.READY
+        when (outcome) {
+            is RecoveryOutcome.Success -> currentOnUnlocked(outcome.token)
+            RecoveryOutcome.UserCancelled -> message = "Repair was cancelled. Your vault is unchanged."
+            RecoveryOutcome.BothFactorsInvalidated -> {
+                phase = FactorRecoveryPhase.UNAVAILABLE
+                message = "Both device keys were invalidated. Keep your recovery export before resetting."
+            }
+            is RecoveryOutcome.KeyMaterialGone -> {
+                phase = FactorRecoveryPhase.UNAVAILABLE
+                message = "The surviving device key is missing. Keep your recovery export before resetting."
+            }
+            is RecoveryOutcome.Failed, is RecoveryOutcome.IllegalTransition ->
+                message = "Couldn't repair the unlock key. Your vault is unchanged."
         }
     }
 
@@ -154,10 +200,55 @@ public fun VaultFactorRecoveryScreen(
                                 },
                             )
                         }
+                        if (allowRewrap) {
+                            SkeinOutlinedButton(
+                                onClick = {
+                                    if (phase == FactorRecoveryPhase.READY &&
+                                        unlockManager.state.value == UnlockState.RecoveryRequired
+                                    ) {
+                                        phase = FactorRecoveryPhase.PROMPTING
+                                        message = null
+                                        repairAttempt++
+                                    }
+                                },
+                                modifier = Modifier.testTag(ShellTestTags.VAULT_RECOVERY_REPAIR_BUTTON),
+                            ) {
+                                Text(
+                                    if (failedFactor == VaultKeyProvider.Factor.BIOMETRIC) {
+                                        "Repair fingerprint/face & unlock"
+                                    } else {
+                                        "Repair device credential & unlock"
+                                    },
+                                )
+                            }
+                        }
+                    } else if (failedFactor == null && onResetRequested != null) {
+                        RecoveryResetEscape(onResetRequested)
                     }
-                FactorRecoveryPhase.UNAVAILABLE -> Unit
+                FactorRecoveryPhase.UNAVAILABLE ->
+                    if (onResetRequested != null) {
+                        RecoveryResetEscape(onResetRequested)
+                    }
             }
         }
+    }
+}
+
+@Composable
+private fun RecoveryResetEscape(onResetRequested: () -> Unit) {
+    Text(
+        text =
+            "If you exported a passphrase recovery key, resetting clears the unusable envelope so you can " +
+                "restore on the setup screen.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
+    SkeinTextButton(
+        onClick = onResetRequested,
+        modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_RESET_BUTTON),
+    ) {
+        Text("Reset vault…")
     }
 }
 

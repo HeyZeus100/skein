@@ -749,6 +749,32 @@ class UnlockManagerTest {
             assertThat(h.manager.lastActivityForTest()).isEqualTo(beforePoke)
         }
 
+    @Test
+    fun `idle lock inhibitor defers lock while generating and extends deadline once idle`() =
+        runTest {
+            val h = Harness(idleTimeoutMillis = 1_000L)
+            h.unlockOk()
+            var generating = true
+            val handle = h.manager.addIdleLockInhibitor { generating }
+
+            // Exceeding timeout while generating must NOT lock, and refreshes lastActivityMillis.
+            h.clock.advance(5_000L)
+            h.manager.pollIdleTimerForTest()
+            assertThat(h.manager.state.value).isInstanceOf(UnlockState.Unlocked::class.java)
+
+            // Finishing generation does not lock immediately on the next tick within the timeout.
+            generating = false
+            h.clock.advance(500L)
+            h.manager.pollIdleTimerForTest()
+            assertThat(h.manager.state.value).isInstanceOf(UnlockState.Unlocked::class.java)
+
+            // Once idle past the full timeout after generation ends, it locks cleanly.
+            h.clock.advance(600L)
+            h.manager.pollIdleTimerForTest()
+            assertThat(h.manager.state.value).isEqualTo(UnlockState.Locked)
+            handle.dispose()
+        }
+
     // -------------------------------------------------------------- lock policy (E3.I14)
 
     @Test

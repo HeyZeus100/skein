@@ -61,6 +61,7 @@ import app.skein.feature.chat.ChatThreadMetadata
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.SendPipeline
 import app.skein.feature.chat.SideChatDialog
+import app.skein.feature.chat.TemporaryChatController
 import app.skein.feature.chat.ThreadRefSuggestion
 import app.skein.feature.chat.drafts.SessionDraftStore
 import app.skein.feature.chat.drafts.rememberDraftComposerState
@@ -124,6 +125,8 @@ class ChatEntryDeps(
     val onRenameChat: ((DocId) -> Unit)? = null,
     /** Requests the chat snooze dialog. Null hides Snooze. */
     val onSnoozeChat: ((DocId) -> Unit)? = null,
+    /** Session-owned zero-persistence temporary chat controller (skein-4v3c). Null hides entry points. */
+    val tempChat: TemporaryChatController? = null,
 )
 
 /**
@@ -197,6 +200,10 @@ fun ChatEntry(
         is ChatContextKey -> ChatInspector(key, shell, deps)
         is ChatSourceKey -> SourceEntry(key, key.docId.value, shell, deps.knowledge)
         is TransientKey -> {
+            if (key.kind == TransientKind.TEMP_CHAT) {
+                TemporaryChatRoute(key, shell, deps)
+                return
+            }
             val raw = shell.nav.rawIdOf(key) ?: return
             when (key.kind) {
                 TransientKind.CHAT -> ChatRoute(key, raw, null, shell, deps)
@@ -296,12 +303,21 @@ private fun ChatRoute(
         }
     }
     var activeSideChatId by remember(rawId) { mutableStateOf<DocId?>(null) }
+    var openingSideChat by remember(rawId) { mutableStateOf(false) }
     var lastSideRequest by remember(rawId) { mutableIntStateOf(shell.sideChatRequest) }
     val openSideChat: () -> Unit = {
-        if (isStoredChat) {
+        if (isStoredChat && activeSideChatId == null && !openingSideChat) {
+            openingSideChat = true
             scope.launch {
-                runCatching { ChatBranching.createSideChat(repository, rawId) }.getOrNull()?.let { side ->
+                try {
+                    val side = ChatBranching.createSideChat(repository, rawId)
                     activeSideChatId = side.id
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Leave closed if vault is locking or chat was deleted.
+                } finally {
+                    openingSideChat = false
                 }
             }
         }
@@ -321,17 +337,23 @@ private fun ChatRoute(
             insertedText = insertSeq to prefill
         }
     }
+    val chatSpaceId = document.document.personaId
     val threadSuggest: suspend (String) -> List<ThreadRefSuggestion> =
-        remember(repository, rawId) {
+        remember(repository, rawId, chatSpaceId) {
             { query ->
                 val needle = query.trim().lowercase()
                 val chats =
                     repository
-                        .observeTimeline(TimelineFilter(kinds = setOf(DocumentKind.CHAT)), limit = 60)
-                        .first()
+                        .observeTimeline(
+                            TimelineFilter(personaId = chatSpaceId, kinds = setOf(DocumentKind.CHAT)),
+                            limit = 60,
+                        ).first()
                 chats
-                    .filter { it.id != rawId && !ChatThreadMetadata.isArchived(it) }
-                    .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
+                    .filter {
+                        it.id != rawId &&
+                            it.personaId == chatSpaceId &&
+                            !ChatThreadMetadata.isArchived(it)
+                    }.filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
                     .take(8)
                     .map {
                         ThreadRefSuggestion(
@@ -487,6 +509,11 @@ private fun ChatRoute(
             onDismiss = { activeSideChatId = null },
             turnController = deps.turns,
             modelStatus = deps.modelStatus,
+            cleanupScope = scope,
+            selectedModelName = selectedModelName,
+            availableModels = chatModels,
+            onManageModels = deps.onManageModels,
+            spaceId = chatSpaceId,
         )
     }
 }
@@ -623,8 +650,31 @@ fun rememberChatHistory(
     }.collectAsState(emptyList())
     val scope = rememberCoroutineScope()
     val spaceNames = remember(spaces) { spaces.associate { it.id to it.name } }
-    val open = shell.nav.stack(Destination.CHAT).firstNotNullOfOrNull { (it as? ChatKey)?.chatId?.value }
-    val nowMillis = now()
+    val open =
+        shell.nav
+            .stack(Destination.CHAT)
+            .lastOrNull { key ->
+                key is ChatKey || (key is TransientKey && key.kind == TransientKind.CHAT)
+            }?.let { key ->
+                when (key) {
+                    is ChatKey -> key.chatId.value
+                    is TransientKey -> shell.nav.rawIdOf(key)
+                    else -> null
+                }
+            }
+    var wakeTick by remember { mutableIntStateOf(0) }
+    val nowMillis = remember(wakeTick, chats) { now() }
+    val nextSnoozeExpiry =
+        chats
+            .mapNotNull { ChatThreadMetadata.snoozedUntilMillis(it) }
+            .filter { it > nowMillis }
+            .minOrNull()
+    LaunchedEffect(nextSnoozeExpiry) {
+        val target = nextSnoozeExpiry ?: return@LaunchedEffect
+        val waitMs = (target - now()).coerceAtLeast(1_000L).coerceAtMost(3_600_000L)
+        kotlinx.coroutines.delay(waitMs)
+        wakeTick++
+    }
     return chats
         .filter { ChatThreadMetadata.parentChatId(it) == null }
         .map { chat ->

@@ -1,12 +1,14 @@
 package app.skein.models
 
 import app.skein.core.model.InferenceEngine
+import app.skein.core.model.InferenceException
 import app.skein.core.model.Model
 import app.skein.core.model.ModelRef
 import app.skein.core.model.Prompt
 import app.skein.core.model.SamplingParams
 import app.skein.core.model.Token
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * Routes turns cleanly between the on-device [local] engine and an edition-supplied
@@ -19,41 +21,51 @@ internal class RoutingInferenceEngine(
     private val local: InferenceEngine,
     private val remote: InferenceEngine,
 ) : InferenceEngine {
+    private enum class Route {
+        NONE,
+        LOCAL,
+        REMOTE,
+    }
+
     @Volatile
-    private var activeRemote: Boolean = false
+    private var activeRoute: Route = Route.NONE
 
     override suspend fun load(model: Model): Result<Unit> = load(ModelRef.LocalFile(model))
 
     override suspend fun load(ref: ModelRef): Result<Unit> =
         when (ref) {
             is ModelRef.LocalFile ->
-                local.load(ref).onSuccess {
-                    activeRemote = false
-                }
+                local
+                    .load(ref)
+                    .onSuccess { activeRoute = Route.LOCAL }
+                    .onFailure { activeRoute = Route.NONE }
             is ModelRef.Remote ->
-                remote.load(ref).onSuccess {
-                    activeRemote = true
-                }
+                remote
+                    .load(ref)
+                    .onSuccess { activeRoute = Route.REMOTE }
+                    .onFailure { activeRoute = Route.NONE }
         }
 
     override fun stream(
         prompt: Prompt,
         params: SamplingParams,
-    ): Flow<Token> = if (activeRemote) remote.stream(prompt, params) else local.stream(prompt, params)
+    ): Flow<Token> =
+        when (activeRoute) {
+            Route.REMOTE -> remote.stream(prompt, params)
+            Route.LOCAL -> local.stream(prompt, params)
+            Route.NONE -> flow { throw InferenceException.ModelNotLoaded() }
+        }
 
     override suspend fun embed(text: String): FloatArray = local.embed(text)
 
     override suspend fun cancel() {
-        if (activeRemote) {
-            remote.cancel()
-        } else {
-            local.cancel()
-        }
+        runCatching { remote.cancel() }
+        runCatching { local.cancel() }
     }
 
     override suspend fun unload() {
-        activeRemote = false
-        remote.unload()
-        local.unload()
+        activeRoute = Route.NONE
+        runCatching { remote.unload() }
+        runCatching { local.unload() }
     }
 }

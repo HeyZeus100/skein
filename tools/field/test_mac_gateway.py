@@ -158,13 +158,14 @@ class GatewayTest(unittest.TestCase):
         path, sent_headers, sent = self.ollama.seen[0]
         self.assertEqual("/api/chat", path)
         self.assertEqual({"model": MODEL, "stream": False, "think": False, "format": schema,
-                          "options": {"temperature": 0, "num_ctx": 4096}, "messages": messages}, json.loads(sent))
+                          "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 4096}, "messages": messages}, json.loads(sent))
         self.assertEqual({"Host": "127.0.0.1:%d" % self.ollama.server_port, "Accept-Encoding": "identity",
                           "Content-Length": str(len(sent)), "Content-Type": "application/json"}, sent_headers)
 
-    def test_optional_fields_stay_absent_and_think_is_always_false(self):
-        self.assertEqual(chat(think=False), self.forwarded(chat()))
-        self.assertEqual(chat(think=False, options={}), self.forwarded(chat(options={})))
+    def test_optional_fields_default_safely_and_think_is_always_false(self):
+        default_opts = {"num_ctx": 8192, "num_predict": 4096}
+        self.assertEqual(chat(think=False, options=default_opts), self.forwarded(chat()))
+        self.assertEqual(chat(think=False, options=default_opts), self.forwarded(chat(options={})))
 
     def test_options_are_clamped(self):
         for given, sent in (
@@ -176,7 +177,7 @@ class GatewayTest(unittest.TestCase):
              {"temperature": 0.7, "num_ctx": 512, "num_predict": 1024}),
         ):
             self.assertEqual(sent, self.forwarded(chat(options=given))["options"])
-        self.assertEqual({"temperature": 2}, self.forwarded(
+        self.assertEqual({"temperature": 2, "num_ctx": 8192, "num_predict": 4096}, self.forwarded(
             json.dumps(chat(options={"temperature": 7})).replace("7}", "1e999}").encode())["options"])
 
     def test_multi_turn_chat_with_assistant_role_passes_and_strips_extra_options(self):
@@ -227,13 +228,52 @@ class GatewayTest(unittest.TestCase):
         for key in ("keep_alive", "tools", "images", "raw", "template", "system", "prompt", "logprobs", MARKER):
             self.assert_refused(400, chat(**{key: []}))
 
-    def test_refuses_other_models_and_streaming(self):
-        for body in (chat(model="other"), chat(model=MODEL.upper()), chat(model=""), chat(stream=True)):
+    def test_refuses_other_models_and_disallowed_streaming(self):
+        for body in (
+            chat(model="other"),
+            chat(model=MODEL.upper()),
+            chat(model=""),
+            chat(stream=True, format={"type": "object"}),
+        ):
             self.assert_refused(403, body)
         for key in ("model", "stream"):
             body = chat()
             del body[key]
             self.assert_refused(403, body)
+
+    def test_streaming_chat_forwards_ndjson_and_enforces_size_and_timeout_caps(self):
+        ndjson = (
+            b'{"message":{"role":"assistant","content":"Hel"},"done":false}\n'
+            b'{"message":{"role":"assistant","content":"lo"},"done":true,"prompt_eval_count":5,"eval_count":2}\n'
+        )
+        self.ollama.reply = (200, {"Content-Type": "application/x-ndjson", "Content-Length": str(len(ndjson))}, ndjson)
+        status, reply = self.call(chat(stream=True))
+        self.assertEqual(200, status)
+        self.assertEqual(ndjson, reply)
+        self.assertTrue(json.loads(self.ollama.seen[-1][2])["stream"])
+
+        # Upstream 404 before headers returns empty 404.
+        self.ollama.reply = (404, {}, b"SECRET")
+        self.assertEqual((404, b""), self.call(chat(stream=True)))
+
+        # Oversized stream aborts chunked framing (IncompleteRead on client).
+        too_big = b"x" * (mac_gateway.MAX_RESPONSE + 100)
+        self.ollama.reply = (200, {"Content-Length": str(len(too_big))}, too_big)
+        with self.assertRaises(http.client.IncompleteRead):
+            self.call(chat(stream=True))
+
+    def test_refuses_invalid_message_role_sequences(self):
+        user = {"role": "user", "content": MARKER}
+        assistant = {"role": "assistant", "content": "ok"}
+        system = {"role": "system", "content": "rules"}
+        for bad_messages in (
+            [system],
+            [assistant],
+            [user, assistant],
+            [user, system, user],
+            [system, system, user],
+        ):
+            self.assert_refused(400, chat(messages=bad_messages))
 
     def test_refuses_wrong_types(self):
         user = {"role": "user", "content": MARKER}
@@ -436,7 +476,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual("127.0.0.1", gateway.server_address[0])
 
     def test_startup_refuses_cloud_models_and_other_upstreams(self):
-        for name in ("gpt-oss:120b-cloud", "qwen3:cloud", "Some-Model:Cloud", "thing-cloud", "a:b:cloudy"):
+        for name in ("gpt-oss:120b-cloud", "qwen3:cloud", "Some-Model:Cloud", "thing-cloud", "foo-cloud:latest", "a:b:cloudy"):
             self.assertTrue(mac_gateway.is_cloud_model(name), name)
         for name in (MODEL, "cloud-notes", "cloud/model:26b"):
             self.assertFalse(mac_gateway.is_cloud_model(name), name)

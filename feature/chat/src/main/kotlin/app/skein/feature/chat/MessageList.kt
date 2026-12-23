@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -138,6 +139,7 @@ public fun MessageList(
 
     val lastUserId = messages.lastOrNull { it.role == Role.USER }?.id
     val lastAssistantId = messages.lastOrNull { it.role == Role.ASSISTANT }?.id
+    val noteEditStates = remember { mutableStateMapOf<String, NoteEditCardState>() }
 
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -276,6 +278,7 @@ public fun MessageList(
                                         vaultRepository = vaultRepository,
                                         spaceId = spaceId,
                                         onOpenSource = onOpenSource,
+                                        noteEditStates = noteEditStates,
                                         modifier =
                                             if (onBranchFromMessage != null) {
                                                 Modifier.combinedClickable(

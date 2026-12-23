@@ -1,5 +1,7 @@
 package app.skein.field.card
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -30,60 +33,247 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.skein.core.designsystem.components.LocalSkeinWindowActive
+import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.SkeinSize
+import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.feature.shell.input.SecureTextField
 import app.skein.field.net.MacEndpoint
+import app.skein.field.net.MacHealthOutcome
+import app.skein.field.net.OllamaChatClient
 import app.skein.vault.VaultSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import java.net.URI
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 internal object FieldTestTags {
     const val OPEN = "field_extra_work_open"
     const val NOTE = "field_extra_work_note"
     const val EXTRACT = "field_extra_work_extract"
     const val APPROVE = "field_extra_work_approve"
+    const val MAC_TEST = "field_mac_test_connection"
+    const val MAC_STATUS = "field_mac_connection_status"
+}
+
+internal enum class FieldSurface {
+    NONE,
+    EXTRA_WORK,
+    MAC_SETTINGS,
+}
+
+/** Shared in-process trigger so both the overlay pill and `/extra-work` / `/mac` open the same Field surface. */
+internal object FieldOverlayTrigger {
+    private val _surface = MutableStateFlow(FieldSurface.NONE)
+    val surface = _surface.asStateFlow()
+
+    fun openExtraWork() {
+        _surface.value = FieldSurface.EXTRA_WORK
+    }
+
+    fun openMacSettings() {
+        _surface.value = FieldSurface.MAC_SETTINGS
+    }
+
+    fun close() {
+        _surface.value = FieldSurface.NONE
+    }
 }
 
 /**
- * Field's entry point, drawn over the unlocked shell: one button that opens
- * the extra-work card. It only exists while the vault is unlocked, because the
- * shell it sits on only exists then.
+ * Field's entry point, drawn over the unlocked shell: a compact pill tucked
+ * cleanly below the top app bar (so it never crowds the Fold outer display's
+ * title or action icons), plus dialog hosting for both Extra Work and `/mac`
+ * Mac connection settings.
  */
 @Composable
 internal fun FieldOverlay(session: VaultSession) {
     if (!LocalSkeinWindowActive.current) return
-    var open by rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(session) {
+        onDispose { FieldOverlayTrigger.close() }
+    }
+    val surface by FieldOverlayTrigger.surface.collectAsState()
     Box(Modifier.fillMaxSize()) {
-        FilledTonalButton(
-            onClick = { open = true },
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(SkeinSize.hairline, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 0.dp,
             modifier =
                 Modifier
-                    .align(Alignment.TopCenter)
+                    .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 4.dp)
-                    .testTag(FieldTestTags.OPEN),
+                    .padding(top = 58.dp, end = SkeinSpacing.space12)
+                    .heightIn(min = 36.dp)
+                    .testTag(FieldTestTags.OPEN)
+                    .clickable { FieldOverlayTrigger.openExtraWork() },
         ) {
-            Text("Extra work")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
+                modifier = Modifier.padding(horizontal = SkeinSpacing.space12, vertical = 6.dp),
+            ) {
+                Icon(
+                    painter = painterResource(SkeinIcons.Note),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Extra work",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         }
     }
-    if (open) {
+    if (surface != FieldSurface.NONE) {
         Dialog(
             // Back closes the card without discarding: the note in progress is in the vault.
-            onDismissRequest = { open = false },
+            onDismissRequest = { FieldOverlayTrigger.close() },
             properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
         ) {
-            Surface(Modifier.fillMaxSize()) {
-                ExtraWorkScreen(session = session, onClose = { open = false })
+            Surface(Modifier.fillMaxSize(), tonalElevation = 0.dp) {
+                when (surface) {
+                    FieldSurface.EXTRA_WORK ->
+                        ExtraWorkScreen(
+                            session = session,
+                            onClose = { FieldOverlayTrigger.close() },
+                            onOpenMacSettings = { FieldOverlayTrigger.openMacSettings() },
+                        )
+                    FieldSurface.MAC_SETTINGS ->
+                        MacConnectionScreen(
+                            onClose = { FieldOverlayTrigger.close() },
+                            onOpenExtraWork = { FieldOverlayTrigger.openExtraWork() },
+                        )
+                    FieldSurface.NONE -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacConnectionScreen(
+    onClose: () -> Unit,
+    onOpenExtraWork: () -> Unit,
+) {
+    val context = LocalContext.current
+    val store = remember(context) { MacEndpointStore(context) }
+    val endpoint by store.observe().collectAsState()
+    var editing by remember { mutableStateOf(endpoint == null) }
+    var testing by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Mac connection", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+            val current = endpoint
+            if (current == null || editing) {
+                MacSetup(
+                    current = current,
+                    onSave = {
+                        store.save(it)
+                        editing = false
+                        statusText = null
+                    },
+                    onCancel = if (current != null) ({ editing = false }) else null,
+                )
+            } else {
+                WhereItRuns(current, onChange = { editing = true })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !testing,
+                        modifier = Modifier.testTag(FieldTestTags.MAC_TEST),
+                        onClick = {
+                            testing = true
+                            statusText = "Checking Mac gateway…"
+                            statusIsError = false
+                            scope.launch {
+                                try {
+                                    when (
+                                        val outcome =
+                                            OllamaChatClient(
+                                                current,
+                                                connectTimeoutMillis = 6_000,
+                                            ).checkHealth()
+                                    ) {
+                                        MacHealthOutcome.Reachable -> {
+                                            statusText = "Connected to ${hostOf(current)} (${current.model})"
+                                            statusIsError = false
+                                        }
+                                        is MacHealthOutcome.Refused -> {
+                                            statusText = "Gateway refused connection (HTTP ${outcome.httpStatus})"
+                                            statusIsError = true
+                                        }
+                                        is MacHealthOutcome.Unreachable -> {
+                                            statusText = "Couldn't reach Mac: ${outcome.reason}"
+                                            statusIsError = true
+                                        }
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    statusText = "Couldn't reach Mac gateway."
+                                    statusIsError = true
+                                } finally {
+                                    testing = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (testing) "Testing…" else "Test connection")
+                    }
+                    OutlinedButton(onClick = onOpenExtraWork) { Text("Extra work") }
+                    TextButton(
+                        onClick = {
+                            store.clear()
+                            statusText = "Mac disconnected."
+                            statusIsError = false
+                            editing = true
+                        },
+                    ) { Text("Disconnect") }
+                }
+                statusText?.let { msg ->
+                    val statusColor =
+                        if (statusIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = statusColor,
+                        modifier = Modifier.testTag(FieldTestTags.MAC_STATUS),
+                    )
+                }
             }
         }
     }
@@ -93,6 +283,7 @@ internal fun FieldOverlay(session: VaultSession) {
 private fun ExtraWorkScreen(
     session: VaultSession,
     onClose: () -> Unit,
+    onOpenMacSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val card = remember(session) { FieldCards.forSession(session, context) }
@@ -117,6 +308,7 @@ private fun ExtraWorkScreen(
         Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Extra work record", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onOpenMacSettings) { Text("Mac") }
                 // Closing never discards: the note in progress stays in the vault and comes back.
                 TextButton(onClick = close) { Text("Close") }
             }
@@ -384,11 +576,12 @@ private fun Review(
 }
 
 private fun hostOf(endpoint: MacEndpoint): String =
-    try {
-        URI(endpoint.baseUrl).host ?: endpoint.baseUrl
-    } catch (_: Exception) {
-        endpoint.baseUrl
-    }
+    endpoint.baseUrl
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .substringBefore('/')
+        .substringBefore(':')
+        .ifBlank { endpoint.baseUrl }
 
 private const val DEFAULT_MODEL = "gemma4:26b"
 private const val STILL_WORKING_MILLIS = 20_000L

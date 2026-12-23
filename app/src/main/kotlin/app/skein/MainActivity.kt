@@ -51,6 +51,7 @@ import app.skein.core.designsystem.theme.SkeinTheme
 import app.skein.core.designsystem.theme.SkeinThemeMode
 import app.skein.core.vault.key.PassphraseKeyExport
 import app.skein.core.vault.key.VaultKeyProvider
+import app.skein.core.vault.session.LockReason
 import app.skein.core.vault.session.UnlockState
 import app.skein.feature.editor.entries.KnowledgePreparation
 import app.skein.feature.settings.rememberSettingsViewModel
@@ -434,6 +435,12 @@ class MainActivity : FragmentActivity() {
         notificationLinks.onNewIntent(intent)
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        // skein-2lpf: extend the idle-lock deadline on real user touch/key activity.
+        (application as? SkeinApplication)?.vault?.unlockManager?.poke()
+    }
+
     /**
      * DS3 (skein-xtov.23.3): the single call site for applying the resolved
      * theme to the status/navigation bars, so every trigger — cold start,
@@ -548,11 +555,36 @@ private fun VaultGate(
         GatePhase.RecoveryRequired ->
             SkeinTheme(mode = themeMode, colorPreset = colorPreset, density = densityMode) {
                 EdgeToEdgeSurface { m ->
-                    VaultFactorRecoveryScreen(
-                        unlockManager = vault.unlockManager,
-                        onUnlocked = { onUnlocked() },
-                        modifier = m.testTag(VaultGateTestTags.RECOVERY_REQUIRED),
-                    )
+                    if (resetRequested) {
+                        val scope = androidx.compose.runtime.rememberCoroutineScope()
+                        VaultResetScreen(
+                            vaultReset = vault.vaultReset,
+                            onReset = {
+                                resetRequested = false
+                                missingKeyFactor = null
+                                provisioned = false
+                                scope.launch {
+                                    vault.unlockManager.lockAndAwait(LockReason.RECOVERY_CANCELLED)
+                                }
+                                onVaultReset()
+                            },
+                            onDismiss = { resetRequested = false },
+                            modifier = m,
+                            explanation =
+                                "Your device unlock keys can no longer open this vault. " +
+                                    "Resetting permanently deletes the unreadable vault on this device so you can " +
+                                    "set up a new vault or restore from your passphrase recovery export. " +
+                                    "Imported models are kept. To continue, type RESET below.",
+                        )
+                    } else {
+                        VaultFactorRecoveryScreen(
+                            unlockManager = vault.unlockManager,
+                            onUnlocked = { onUnlocked() },
+                            allowRewrap = true,
+                            onResetRequested = { resetRequested = true },
+                            modifier = m.testTag(VaultGateTestTags.RECOVERY_REQUIRED),
+                        )
+                    }
                 }
             }
         GatePhase.Probing ->

@@ -33,6 +33,15 @@ internal class MacEndpointStore(
         liveEndpoint.value = endpoint
     }
 
+    fun clear() {
+        prefs
+            .edit()
+            .remove(KEY_URL)
+            .remove(KEY_MODEL)
+            .apply()
+        liveEndpoint.value = null
+    }
+
     private fun readPrefs(): MacEndpoint? {
         val url = prefs.getString(KEY_URL, null) ?: return null
         val model = prefs.getString(KEY_MODEL, null) ?: return null

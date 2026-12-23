@@ -17,11 +17,15 @@ import app.skein.field.net.OllamaMessage
 import app.skein.field.net.OllamaRole
 import app.skein.field.net.RemoteChatClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -29,7 +33,8 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Accepts only [ModelRef.Remote] models with [RunsOn.MAC] matching the user's
  * configured [MacEndpoint]. Refuses local GGUF models and cloud models, never
- * falls back to another host or local engine, and contains no direct network
+ * falls back to another host or local engine, streams tokens incrementally as
+ * NDJSON chunks arrive from the Mac gateway, and contains no direct network
  * APIs (all HTTP/TLS stays inside `:field:net`).
  */
 internal class RemoteMacInferenceEngine(
@@ -39,12 +44,27 @@ internal class RemoteMacInferenceEngine(
     @Volatile
     private var loaded: Pair<ModelRef.Remote, MacEndpoint>? = null
 
+    private val closed = AtomicBoolean(false)
+    private val cancelRequested = AtomicBoolean(false)
     private val activeRequestJob = AtomicReference<Job?>(null)
+
+    fun isBusy(): Boolean = activeRequestJob.get()?.isActive == true
+
+    /** Synchronous lock-path teardown: cancels in-flight HTTP request and locks this session's engine. */
+    fun close() {
+        closed.set(true)
+        cancelRequested.set(true)
+        loaded = null
+        activeRequestJob.getAndSet(null)?.cancel()
+    }
 
     override suspend fun load(model: Model): Result<Unit> =
         Result.failure(InferenceException.InvalidModel("local files are not handled by the Mac engine"))
 
     override suspend fun load(ref: ModelRef): Result<Unit> {
+        if (closed.get()) {
+            return Result.failure(InferenceException.SessionLocked())
+        }
         if (ref !is ModelRef.Remote) {
             return Result.failure(InferenceException.InvalidModel("local files are not handled by the Mac engine"))
         }
@@ -65,7 +85,8 @@ internal class RemoteMacInferenceEngine(
         prompt: Prompt,
         params: SamplingParams,
     ): Flow<Token> =
-        flow {
+        channelFlow {
+            if (closed.get()) throw InferenceException.SessionLocked()
             val (ref, endpoint) = loaded ?: throw InferenceException.ModelNotLoaded()
             val liveEndpoint = endpointProvider()
             if (liveEndpoint == null || liveEndpoint != endpoint) {
@@ -92,70 +113,77 @@ internal class RemoteMacInferenceEngine(
 
             val client = clientFactory(endpoint)
             val startedNanos = System.nanoTime()
+            val firstTokenMs = AtomicLong(-1L)
+            var nextTokenIndex = 0
             var outcome: ChatOutcome? = null
-            try {
-                coroutineScope {
-                    val job =
-                        launch {
-                            outcome =
-                                client.chat(
-                                    messages = wireMessages,
-                                    temperature = params.temperature,
-                                    maxTokens = params.maxTokens,
-                                    contextTokens = ref.contextLength,
-                                )
+            cancelRequested.set(false)
+
+            val requestJob =
+                launch(start = CoroutineStart.LAZY) {
+                    outcome =
+                        client.chatStream(
+                            messages = wireMessages,
+                            temperature = params.temperature,
+                            maxTokens = params.maxTokens,
+                            contextTokens = ref.contextLength,
+                        ) { delta ->
+                            if (delta.isNotEmpty()) {
+                                firstTokenMs.compareAndSet(-1L, elapsedMillis(startedNanos))
+                                send(Token.Text(delta, nextTokenIndex++))
+                            }
                         }
-                    activeRequestJob.set(job)
-                    try {
-                        job.join()
-                    } finally {
-                        activeRequestJob.compareAndSet(job, null)
-                    }
                 }
-            } catch (_: CancellationException) {
-                emit(
-                    Token.Done(
-                        reason = StopReason.CANCELLED,
-                        promptTokens = 0,
-                        generatedTokens = 0,
-                        ttftMs = elapsedMillis(startedNanos),
-                        tokensPerSec = 0f,
-                    ),
-                )
-                return@flow
+            activeRequestJob.set(requestJob)
+            if (closed.get()) {
+                activeRequestJob.compareAndSet(requestJob, null)
+                requestJob.cancel()
+                throw InferenceException.SessionLocked()
+            }
+            try {
+                requestJob.start()
+                requestJob.join()
+            } catch (cancelled: CancellationException) {
+                if (!currentCoroutineContext().isActive || closed.get()) {
+                    throw cancelled
+                }
+            } finally {
+                activeRequestJob.compareAndSet(requestJob, null)
             }
 
-            val result = outcome
-            if (result == null) {
-                emit(
+            if (closed.get()) throw InferenceException.SessionLocked()
+            if (cancelRequested.getAndSet(false) || outcome == null) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("stream collector cancelled")
+                }
+                send(
                     Token.Done(
                         reason = StopReason.CANCELLED,
                         promptTokens = 0,
-                        generatedTokens = 0,
-                        ttftMs = elapsedMillis(startedNanos),
+                        generatedTokens = nextTokenIndex,
+                        ttftMs = firstTokenMs.get().takeIf { it >= 0L } ?: elapsedMillis(startedNanos),
                         tokensPerSec = 0f,
                     ),
                 )
-                return@flow
+                return@channelFlow
             }
-            when (result) {
+
+            when (val result = requireNotNull(outcome)) {
                 is ChatOutcome.Success -> {
                     val elapsedMs = elapsedMillis(startedNanos).coerceAtLeast(1L)
-                    if (result.content.isNotEmpty()) {
-                        emit(Token.Text(result.content, 0))
-                    }
+                    val ttft = firstTokenMs.get().takeIf { it >= 0L } ?: elapsedMs
+                    val genCount = if (result.generatedTokens > 0) result.generatedTokens else nextTokenIndex
                     val tps =
-                        if (result.generatedTokens > 0) {
-                            result.generatedTokens * 1000f / elapsedMs.toFloat()
+                        if (genCount > 0) {
+                            genCount * 1000f / elapsedMs.toFloat()
                         } else {
                             0f
                         }
-                    emit(
+                    send(
                         Token.Done(
                             reason = StopReason.EOS,
                             promptTokens = result.promptTokens,
-                            generatedTokens = result.generatedTokens,
-                            ttftMs = elapsedMs,
+                            generatedTokens = genCount,
+                            ttftMs = ttft,
                             tokensPerSec = tps,
                         ),
                     )
@@ -173,6 +201,7 @@ internal class RemoteMacInferenceEngine(
         throw InferenceException.InvalidModel("embeddings run on-device only")
 
     override suspend fun cancel() {
+        cancelRequested.set(true)
         activeRequestJob.getAndSet(null)?.cancel()
     }
 

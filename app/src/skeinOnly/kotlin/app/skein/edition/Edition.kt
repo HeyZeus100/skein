@@ -9,6 +9,7 @@ package app.skein.edition
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import app.skein.feature.shell.host.SkeinCommand
 import app.skein.vault.VaultSession
 
 /** Drawn over the unlocked shell. Private Skein draws nothing here. */
@@ -20,3 +21,6 @@ internal fun EditionOverlay(session: VaultSession) {
 /** Private Skein has no remote chat backend and never talks over the network. */
 @Suppress("UNUSED_PARAMETER")
 internal fun createEditionChatBackend(context: Context): EditionChatBackend? = null
+
+/** Private Skein adds no edition-specific slash commands. */
+internal fun editionCommands(): List<SkeinCommand> = emptyList()

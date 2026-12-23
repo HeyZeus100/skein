@@ -67,6 +67,7 @@ import app.skein.edition.createEditionChatBackend
 import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.SendPipeline
+import app.skein.feature.chat.TemporaryChatController
 import app.skein.feature.chat.TurnModelSelection
 import app.skein.feature.chat.drafts.SessionDraftStore
 import kotlinx.coroutines.CoroutineScope
@@ -120,6 +121,7 @@ public class ModelServices(
     /** Runs [ModelManager.adoptOrphans] off the unlock path; cancelled on lock. */
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     public val turns: ChatTurnController? = null,
+    public val tempChat: TemporaryChatController? = null,
     public val drafts: SessionDraftStore? = null,
     private val markLockEpoch: (Long) -> Unit = {},
     private val clearEngineState: () -> Unit = {},
@@ -251,6 +253,8 @@ public class ModelServices(
         revokeImports()
         clearEngineState()
         turns?.onLockingHigh(epoch, budgetMillis)
+        // skein-4v3c: temporary chat clears synchronously on lock and never flushes to disk.
+        tempChat?.close()
     }
 
     /** Both LOW writers share the manager's remaining deadline, ahead of repository quiescence. */
@@ -270,6 +274,7 @@ public class ModelServices(
         revokeImports()
         clearEngineState()
         turns?.close()
+        tempChat?.close()
         drafts?.close()
         sendPipeline.clearSessionState()
         markLockEpoch(0L)
@@ -434,21 +439,31 @@ public class ModelServices(
                     measurePrompt = measurePromptFn,
                     personaById = personaById,
                     selectModelForChat = { persona, chatModelId ->
-                        val explicitRemote = chatModelId?.let { editionBackend?.resolveRemoteModel(it) }
-                        if (explicitRemote != null) {
-                            TurnModelSelection(explicitRemote.id) {
-                                pipelineEngine.load(explicitRemote).getOrThrow()
-                                activeRemoteRef.set(explicitRemote)
-                                contextBudget.useModel(explicitRemote)
+                        if (chatModelId != null) {
+                            // Explicit per-chat model pin: never cross local/remote or silently fall back.
+                            val explicitRemote = editionBackend?.resolveRemoteModel(chatModelId)
+                            if (explicitRemote != null) {
+                                TurnModelSelection(explicitRemote.id) {
+                                    pipelineEngine.load(explicitRemote).getOrThrow()
+                                    activeRemoteRef.set(explicitRemote)
+                                    contextBudget.useModel(explicitRemote)
+                                }
+                            } else if (editionBackend != null && chatModelId.startsWith(REMOTE_MODEL_ID_PREFIX)) {
+                                throw InferenceException.ModelChanged()
+                            } else {
+                                val explicitLocal =
+                                    registry.get(chatModelId)?.model
+                                        ?: throw InferenceException.ModelChanged()
+                                TurnModelSelection(explicitLocal.id) {
+                                    managed.prepareForTurn(explicitLocal)
+                                    pipelineEngine.load(ModelRef.LocalFile(explicitLocal)).getOrThrow()
+                                    activeRemoteRef.set(null)
+                                    contextBudget.useModel(explicitLocal)
+                                }
                             }
                         } else {
-                            val explicitLocal = chatModelId?.let { registry.get(it)?.model }
                             val preferredRemote =
-                                if (explicitLocal == null) {
-                                    preferredEditionModel.value?.let { editionBackend?.resolveRemoteModel(it) }
-                                } else {
-                                    null
-                                }
+                                preferredEditionModel.value?.let { editionBackend?.resolveRemoteModel(it) }
                             if (preferredRemote != null) {
                                 TurnModelSelection(preferredRemote.id) {
                                     pipelineEngine.load(preferredRemote).getOrThrow()
@@ -457,15 +472,14 @@ public class ModelServices(
                                 }
                             } else {
                                 val localId =
-                                    explicitLocal?.id
-                                        ?: persona?.defaultModel?.takeIf { registry.get(it) != null }
+                                    persona?.defaultModel?.takeIf { registry.get(it) != null }
                                         ?: registry.default()
                                 val selectedLocal = localId?.let { registry.get(it)?.model }
                                 if (selectedLocal != null) {
                                     TurnModelSelection(selectedLocal.id) {
-                                        activeRemoteRef.set(null)
                                         managed.prepareForTurn(selectedLocal)
                                         pipelineEngine.load(ModelRef.LocalFile(selectedLocal)).getOrThrow()
+                                        activeRemoteRef.set(null)
                                         contextBudget.useModel(selectedLocal)
                                     }
                                 } else {
@@ -484,6 +498,7 @@ public class ModelServices(
                 )
 
             val drafts = SessionDraftStore(vaultRepository, epoch, unlockedEpoch, lockingEpoch, scope)
+            val tempChat = TemporaryChatController(sendPipeline, scope)
             val turns =
                 ChatTurnController(
                     repository = vaultRepository,
@@ -494,15 +509,16 @@ public class ModelServices(
                     scope = scope,
                     awaitEngineIdle = {
                         while (true) {
-                            val status =
+                            val remoteBusy = editionBackend?.isBusy() == true
+                            val localBusy =
                                 try {
-                                    llamaCppEngine.engineStatus().state
+                                    llamaCppEngine.engineStatus().state in setOf("generating", "loading", "verifying")
                                 } catch (_: InferenceException.ModelNotLoaded) {
-                                    break
+                                    false
                                 } catch (_: InferenceException.ServiceDied) {
-                                    break
+                                    false
                                 }
-                            if (status !in setOf("generating", "loading", "verifying")) break
+                            if (!remoteBusy && !localBusy) break
                             delay(20L)
                         }
                     },
@@ -521,10 +537,13 @@ public class ModelServices(
                 pushOnSessionLocked = llamaCppEngine::onSessionLocked,
                 scope = scope,
                 turns = turns,
+                tempChat = tempChat,
                 drafts = drafts,
                 markLockEpoch = lockEpoch::set,
                 clearEngineState = {
                     activeRemoteRef.set(null)
+                    preferredEditionModel.value = null
+                    editionBackend?.close()
                     managed.closeSession()
                 },
                 imports = imports,
@@ -577,6 +596,7 @@ public class ModelServices(
 
         private const val MODELS_DIR_NAME = "models"
         private const val BUNDLED_ASSET_DIR = "models"
+        private const val REMOTE_MODEL_ID_PREFIX = "mac:"
     }
 }
 

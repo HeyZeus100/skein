@@ -16,11 +16,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -34,9 +32,12 @@ import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.core.model.DocId
+import app.skein.core.model.PersonaId
 import app.skein.core.model.Role
 import app.skein.core.model.VaultRepository
 import app.skein.feature.editor.autocomplete.Suggestion
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 public const val SIDE_CHAT_PANEL_TEST_TAG: String = "app.skein.feature.chat.SideChatPanel"
@@ -59,8 +60,12 @@ public fun SideChatDialog(
     onDismiss: () -> Unit,
     turnController: ChatTurnController? = null,
     modelStatus: ChatModelStatus = ChatModelStatus.Unavailable,
+    cleanupScope: CoroutineScope? = null,
+    selectedModelName: String? = null,
+    availableModels: List<ChatModelChoice> = emptyList(),
+    onManageModels: (() -> Unit)? = null,
+    spaceId: PersonaId? = null,
 ) {
-    val scope = rememberCoroutineScope()
     val messages by remember(vaultRepository, sideChatId) {
         vaultRepository.observeMessages(sideChatId)
     }.collectAsState(emptyList())
@@ -71,14 +76,16 @@ public fun SideChatDialog(
             ?.takeIf { it.isNotEmpty() }
 
     val closeAndCleanup = {
-        scope.launch { runCatching { ChatBranching.deleteIfUnusedSideChat(vaultRepository, sideChatId) } }
-        onDismiss()
-    }
-
-    DisposableEffect(sideChatId) {
-        onDispose {
-            // No-op here: explicit close cleans up empty side chats cleanly inside a coroutine.
+        cleanupScope?.launch {
+            try {
+                ChatBranching.deleteIfUnusedSideChat(vaultRepository, sideChatId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort cleanup of empty side chat.
+            }
         }
+        onDismiss()
     }
 
     Dialog(
@@ -158,6 +165,10 @@ public fun SideChatDialog(
                     wikilinkSuggest = { query -> vaultRepository.searchTitles(query).map { Suggestion(it.title) } },
                     turnController = turnController,
                     modelStatus = modelStatus,
+                    selectedModelName = selectedModelName,
+                    availableModels = availableModels,
+                    onManageModels = onManageModels,
+                    spaceId = spaceId,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
