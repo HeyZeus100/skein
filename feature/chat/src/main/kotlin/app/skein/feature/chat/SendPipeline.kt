@@ -28,6 +28,7 @@ import app.skein.core.model.AssembledPrompt
 import app.skein.core.model.ContextualRetrievalService
 import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
+import app.skein.core.model.IndexStore
 import app.skein.core.model.InferenceEngine
 import app.skein.core.model.InferenceException
 import app.skein.core.model.Message
@@ -65,6 +66,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -92,6 +94,12 @@ internal const val INTERRUPTED_MARKER = "\n\n<!-- skein:interrupted stopReason=C
 
 /** Strips [INTERRUPTED_MARKER] back off, for the reload path. */
 internal fun stripInterruptedMarker(contentMd: String): String = contentMd.removeSuffix(INTERRUPTED_MARKER)
+
+/** True when an assistant reply contains a structured block awaiting user action (edit diff, plan, or question). */
+internal fun containsPendingApprovalBlock(text: String): Boolean =
+    splitRichBlocks(text).any {
+        it is RichBlock.NoteEdit || it is RichBlock.Plan || it is RichBlock.Question
+    }
 
 /**
  * One finished (or aborted, or failed) turn's metadata — everything the UI
@@ -195,11 +203,15 @@ public class SendPipeline(
     private val selectModel: (suspend (Persona?) -> TurnModelSelection)? = null,
     /** Optional per-chat model resolution (chat override -> Space default -> global default). */
     private val selectModelForChat: (suspend (Persona?, ModelId?) -> TurnModelSelection)? = null,
+    /** Optional index store for Space-scoped backlink lookups inside Agent mode's read-only vault tools. */
+    private val indexStore: IndexStore? = null,
 ) {
     private val turnGate = Mutex()
     private val followUpContext = ChatFollowUpContext()
 
     @Volatile private var activeChatId: DocId? = null
+
+    @Volatile private var activeEphemeralOwnerId: String? = null
 
     @Volatile private var preparationCancelled = false
     private val _lastOutcome = MutableStateFlow<TurnOutcome?>(null)
@@ -208,6 +220,9 @@ public class SendPipeline(
 
     /** The most recently finished turn's metadata — the context panel's "last turn" (spec §8.4). */
     public val lastOutcome: StateFlow<TurnOutcome?> = _lastOutcome.asStateFlow()
+
+    /** True while an ephemeral run (Compare, Compact, Inline AI) owns the inference gate. */
+    public fun hasActiveEphemeral(): Boolean = activeEphemeralOwnerId != null
 
     /**
      * Forwards to [InferenceEngine.cancel]. Deliberately does not touch the
@@ -222,6 +237,22 @@ public class SendPipeline(
         }
     }
 
+    /** Cancels an active ephemeral run ONLY if [ownerId] currently owns it (never interrupts unrelated chat turns). */
+    public suspend fun cancelEphemeral(ownerId: String) {
+        if (activeEphemeralOwnerId == ownerId) {
+            preparationCancelled = true
+            engine.cancel()
+        }
+    }
+
+    /** Cancels any active ephemeral run (used on vault lock freeze; leaves persisted chats to ChatTurnController). */
+    public suspend fun cancelAllEphemeral() {
+        if (activeEphemeralOwnerId != null) {
+            preparationCancelled = true
+            engine.cancel()
+        }
+    }
+
     /** Resolves the immutable Space/model snapshot before the durable USER write. Joins the caller's transaction. */
     public suspend fun admit(
         chatDocId: DocId,
@@ -230,8 +261,21 @@ public class SendPipeline(
         var admitted: PreparedChatTurn? = null
         vaultRepository.transaction {
             val config = capture(chatDocId)
+            if (config.needsApproval) {
+                val updated = config.frontmatter.toMutableMap()
+                updated.remove(ChatThreadMetadata.NEEDS_APPROVAL_KEY)
+                vaultRepository.updateFrontmatter(chatDocId, JsonObject(updated))
+            }
             val user = vaultRepository.appendMessage(chatDocId, NewMessage(role = Role.USER, contentMd = text))
-            admitted = PreparedChatTurn(user, config.persona, config.scope, config.params, config.model)
+            admitted =
+                PreparedChatTurn(
+                    user = user,
+                    persona = config.persona,
+                    answerScope = config.scope,
+                    params = config.params,
+                    selectedModel = config.model,
+                    interactionMode = config.interactionMode,
+                )
         }
         return requireNotNull(admitted)
     }
@@ -248,7 +292,14 @@ public class SendPipeline(
             }
                 ?: throw IllegalStateException("The unanswered message is unavailable")
         val config = capture(chatDocId)
-        return PreparedChatTurn(user, config.persona, config.scope, config.params, config.model)
+        return PreparedChatTurn(
+            user = user,
+            persona = config.persona,
+            answerScope = config.scope,
+            params = config.params,
+            selectedModel = config.model,
+            interactionMode = config.interactionMode,
+        )
     }
 
     private class AdmissionConfig(
@@ -256,6 +307,9 @@ public class SendPipeline(
         val scope: AnswerScope,
         val params: SamplingParams,
         val model: TurnModelSelection?,
+        val interactionMode: ChatInteractionMode,
+        val needsApproval: Boolean,
+        val frontmatter: JsonObject,
     )
 
     private suspend fun capture(chatDocId: DocId): AdmissionConfig {
@@ -271,10 +325,13 @@ public class SendPipeline(
             }
         val chatModelId = ChatThreadMetadata.modelId(chat)
         return AdmissionConfig(
-            persona,
-            if (ChatKnowledge.enabled(chat)) AnswerScope.KNOWLEDGE else AnswerScope.GENERAL,
-            samplingParams(),
-            selectModelForChat?.invoke(persona, chatModelId) ?: selectModel?.invoke(persona),
+            persona = persona,
+            scope = if (ChatKnowledge.enabled(chat)) AnswerScope.KNOWLEDGE else AnswerScope.GENERAL,
+            params = samplingParams(),
+            model = selectModelForChat?.invoke(persona, chatModelId) ?: selectModel?.invoke(persona),
+            interactionMode = ChatThreadMetadata.interactionMode(chat),
+            needsApproval = ChatThreadMetadata.needsApproval(chat),
+            frontmatter = chat.frontmatter,
         )
     }
 
@@ -305,6 +362,10 @@ public class SendPipeline(
         spaceId: PersonaId?,
         answerScope: AnswerScope,
         modelId: ModelId? = null,
+        systemInstructionOverride: String? = null,
+        temperatureOverride: Float? = null,
+        maxTokensOverride: Int? = null,
+        ownerId: String? = null,
         onActivity: (List<TurnActivityStep>) -> Unit = {},
         onCitations: (Map<Int, Retrieved>) -> Unit = {},
         onDone: (StopReason) -> Unit = {},
@@ -312,13 +373,18 @@ public class SendPipeline(
         channelFlow {
             if (!turnGate.tryLock()) throw InferenceException.Busy()
             preparationCancelled = false
+            activeEphemeralOwnerId = ownerId ?: "ephemeral"
             try {
                 val persona =
                     if (spaceId == null) {
                         personaProvider()
                     } else {
-                        personaById?.invoke(spaceId) ?: personaProvider()?.takeIf { it.id == spaceId }
+                        requireNotNull(
+                            personaById?.invoke(spaceId) ?: personaProvider()?.takeIf { it.id == spaceId },
+                        ) { "The selected Space is unavailable" }
                     }
+                val promptPersona =
+                    effectivePersona(persona, ChatInteractionMode.CHAT, answerScope, systemInstructionOverride)
                 val selection =
                     selectModelForChat?.invoke(persona, modelId) ?: selectModel?.invoke(persona)
                 when {
@@ -356,8 +422,13 @@ public class SendPipeline(
                 }
                 currentCoroutineContext().ensureActive()
                 if (preparationCancelled) throw CancellationException("ephemeral prompt preparation cancelled")
-                val params = samplingParams()
-                val budget = budgetFor(params.maxTokens, AnswerPolicy.systemPrompt(persona, answerScope))
+                val baseParams = samplingParams()
+                val params =
+                    baseParams.copy(
+                        temperature = temperatureOverride ?: baseParams.temperature,
+                        maxTokens = maxTokensOverride ?: baseParams.maxTokens,
+                    )
+                val budget = budgetFor(params.maxTokens, AnswerPolicy.systemPrompt(promptPersona, answerScope))
                 val assembled =
                     if (measurePrompt != null) {
                         ExactPromptAssembler(promptAssembler) { prompt, sampling ->
@@ -371,10 +442,19 @@ public class SendPipeline(
                                     throw CancellationException("ephemeral prompt preparation cancelled")
                                 }
                             }
-                        }.assemble(persona, priorHistory, retrieved, text, budget, countTokens, answerScope, params)
+                        }.assemble(
+                            promptPersona,
+                            priorHistory,
+                            retrieved,
+                            text,
+                            budget,
+                            countTokens,
+                            answerScope,
+                            params,
+                        )
                     } else {
                         promptAssembler.assemble(
-                            persona,
+                            promptPersona,
                             priorHistory,
                             retrieved,
                             text,
@@ -445,6 +525,7 @@ public class SendPipeline(
                 drainPending()
                 onDone(doneReason ?: StopReason.EOS)
             } finally {
+                activeEphemeralOwnerId = null
                 turnGate.unlock()
             }
         }.buffer(Channel.UNLIMITED)
@@ -605,26 +686,308 @@ public class SendPipeline(
                 currentCoroutineContext().ensureActive()
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                 val params = turn.params
-                val budget = budgetFor(params.maxTokens, AnswerPolicy.systemPrompt(persona, answerScope))
-                val assembled =
+                val mode = turn.interactionMode
+                val agentToolsEnabled = mode == ChatInteractionMode.AGENT && answerScope == AnswerScope.KNOWLEDGE
+                val promptPersona = effectivePersona(persona, mode, answerScope)
+                val budget = budgetFor(params.maxTokens, AnswerPolicy.systemPrompt(promptPersona, answerScope))
+
+                suspend fun assemblePrompt(
+                    history: List<Message>,
+                    ev: List<Retrieved>,
+                    queryText: String,
+                ): AssembledPrompt =
                     if (measurePrompt != null) {
                         ExactPromptAssembler(promptAssembler) { prompt, sampling ->
                             if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                             measurePrompt.invoke(prompt, sampling).also {
                                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                             }
-                        }.assemble(persona, priorHistory, retrieved, text, budget, countTokens, answerScope, params)
+                        }.assemble(promptPersona, history, ev, queryText, budget, countTokens, answerScope, params)
                     } else {
                         promptAssembler.assemble(
-                            persona,
-                            priorHistory,
-                            retrieved,
-                            text,
+                            promptPersona,
+                            history,
+                            ev,
+                            queryText,
                             budget,
                             countTokens,
                             answerScope,
                         )
                     }
+
+                var finalPromptHistory = priorHistory
+                var finalRetrieved = retrieved
+                var agentGatheredEvidence = false
+                if (agentToolsEnabled) {
+                    val defaultSpaceId = runCatching { personaProvider()?.id }.getOrNull()
+                    val tools =
+                        VaultToolsRuntime(
+                            repository = vaultRepository,
+                            retrievalService = retrievalService,
+                            allowedSpaceId = persona?.id,
+                            indexStore = indexStore,
+                            defaultSpaceId = defaultSpaceId,
+                        )
+                    val agentHistory = priorHistory.toMutableList()
+                    val agentRetrieved = retrieved.toMutableList()
+                    val seenEvidenceKeys =
+                        retrieved.mapTo(mutableSetOf()) { it.docId to it.text }
+                    var syntheticChunkId = -1L
+                    var lastToolCall: VaultAgentToolCall? = null
+
+                    for (step in 0 until VaultAgentLoop.MAX_STEPS) {
+                        currentCoroutineContext().ensureActive()
+                        if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
+                        val stepAssembled = assemblePrompt(agentHistory, agentRetrieved, text)
+
+                        // Peek leading tokens ONLY while they could still be a ` ```vault-tool ` block.
+                        // As soon as output diverges into normal prose, switch immediately to live
+                        // streaming with `onContext` so Stop/Vault Lock preserves partial answers (PP-64).
+                        val prefixBuf = StringBuilder()
+                        var liveStreaming = false
+                        var liveContext: TurnPromptContext? = null
+                        var liveParser: CitationParser? = null
+                        val liveRawText = StringBuilder()
+                        val liveAllSegments = mutableListOf<Segment>()
+                        val livePending = mutableListOf<Segment>()
+                        val livePendingLock = Mutex()
+                        var liveTicker: kotlinx.coroutines.Job? = null
+                        var stepReason: StopReason? = null
+                        var abortedNoEvidence = false
+
+                        suspend fun drainLive() {
+                            val batch =
+                                livePendingLock.withLock {
+                                    if (livePending.isEmpty()) return@withLock null
+                                    livePending.toList().also { livePending.clear() }
+                                } ?: return
+                            val buf = StringBuilder()
+                            for (segment in batch) {
+                                when (segment) {
+                                    is Segment.Text -> buf.append(segment.text)
+                                    is Segment.Citation -> {
+                                        if (buf.isNotEmpty()) {
+                                            send(Segment.Text(buf.toString()))
+                                            buf.setLength(0)
+                                        }
+                                        send(segment)
+                                    }
+                                }
+                            }
+                            if (buf.isNotEmpty()) send(Segment.Text(buf.toString()))
+                        }
+
+                        suspend fun startLiveStream(initialChunk: String) {
+                            val stepContextCurrent =
+                                contextRequest == null ||
+                                    checkNotNull(contextualService).isContextCurrent(
+                                        contextRequest,
+                                        stepAssembled.citations.values.toList(),
+                                    )
+                            val hasThreadRef =
+                                stepAssembled.citations.values.any { it.sourceKind == DocumentKind.CHAT }
+                            val hasEvidence =
+                                stepContextCurrent &&
+                                    (
+                                        agentGatheredEvidence ||
+                                            hasThreadRef ||
+                                            retrievalService.acceptsEvidence(
+                                                text,
+                                                stepAssembled.citations.values.toList(),
+                                            )
+                                    )
+                            if (!hasEvidence) {
+                                abortedNoEvidence = true
+                                engine.cancel()
+                                return
+                            }
+                            liveStreaming = true
+                            val ctx =
+                                TurnPromptContext(
+                                    turn,
+                                    agentRetrieved.toList(),
+                                    stepAssembled,
+                                    modelId,
+                                    false,
+                                    activitySteps.toList(),
+                                )
+                            liveContext = ctx
+                            onContext(ctx)
+                            val parser = CitationParser(stepAssembled.citations)
+                            liveParser = parser
+                            liveTicker =
+                                launch {
+                                    while (isActive) {
+                                        delay(coalesceInterval)
+                                        drainLive()
+                                    }
+                                }
+                            liveRawText.append(initialChunk)
+                            val segs = parser.push(initialChunk) + parser.drainReadyText()
+                            if (segs.isNotEmpty()) {
+                                liveAllSegments += segs
+                                livePendingLock.withLock { livePending += segs }
+                            }
+                        }
+
+                        try {
+                            engine.stream(stepAssembled.prompt, params).collect { token ->
+                                when (token) {
+                                    is Token.Text -> {
+                                        if (abortedNoEvidence) return@collect
+                                        if (liveStreaming) {
+                                            liveRawText.append(token.text)
+                                            val parser = checkNotNull(liveParser)
+                                            val segs = parser.push(token.text) + parser.drainReadyText()
+                                            if (segs.isNotEmpty()) {
+                                                liveAllSegments += segs
+                                                livePendingLock.withLock { livePending += segs }
+                                            }
+                                        } else {
+                                            prefixBuf.append(token.text)
+                                            if (!VaultAgentLoop.couldBeToolFencePrefix(prefixBuf.toString())) {
+                                                startLiveStream(prefixBuf.toString())
+                                            }
+                                        }
+                                    }
+                                    is Token.Done -> stepReason = token.reason
+                                }
+                            }
+                        } finally {
+                            liveTicker?.cancel()
+                        }
+
+                        if (abortedNoEvidence) {
+                            val abstainedAssembly =
+                                promptAssembler
+                                    .assemble(
+                                        promptPersona,
+                                        priorHistory,
+                                        emptyList(),
+                                        text,
+                                        budget,
+                                        countTokens,
+                                        answerScope,
+                                    ).copy(
+                                        droppedRetrievedItems = agentRetrieved.size,
+                                        formattedTokens = null,
+                                    )
+                            val ctx =
+                                TurnPromptContext(
+                                    turn,
+                                    agentRetrieved.toList(),
+                                    abstainedAssembly,
+                                    modelId,
+                                    true,
+                                    activitySteps.toList(),
+                                )
+                            onContext(ctx)
+                            val segs = listOf(Segment.Text(NO_KNOWLEDGE_EVIDENCE))
+                            send(segs.single())
+                            val snapshot = TurnAnswerSnapshot(ctx, NO_KNOWLEDGE_EVIDENCE, segs, StopReason.EOS)
+                            if (persist) {
+                                publishOutcome(
+                                    snapshot,
+                                    (finalizer().persist(snapshot) { true } as TurnPersistResult.Committed).message,
+                                )
+                            }
+                            onDone(StopReason.EOS)
+                            return@channelFlow
+                        }
+
+                        val resolvedReason = stepReason ?: StopReason.EOS
+                        if (liveStreaming) {
+                            val trailing = checkNotNull(liveParser).flush()
+                            if (trailing.isNotEmpty()) {
+                                liveAllSegments += trailing
+                                livePendingLock.withLock { livePending += trailing }
+                            }
+                            drainLive()
+                            if (persist) {
+                                val snapshot =
+                                    TurnAnswerSnapshot(
+                                        checkNotNull(liveContext),
+                                        liveRawText.toString(),
+                                        liveAllSegments.toList(),
+                                        resolvedReason,
+                                    )
+                                publishOutcome(
+                                    snapshot,
+                                    (finalizer().persist(snapshot) { true } as TurnPersistResult.Committed).message,
+                                )
+                            }
+                            onDone(resolvedReason)
+                            return@channelFlow
+                        }
+
+                        // Still inside tool-fence buffer when stream ended.
+                        val stepText = prefixBuf.toString()
+                        if (resolvedReason == StopReason.CANCELLED || preparationCancelled) {
+                            // Never persist partial raw tool JSON when stopped mid-tool-call.
+                            val ctx =
+                                TurnPromptContext(
+                                    turn,
+                                    agentRetrieved.toList(),
+                                    stepAssembled,
+                                    modelId,
+                                    false,
+                                    activitySteps.toList(),
+                                )
+                            onContext(ctx)
+                            if (persist) {
+                                val snapshot = TurnAnswerSnapshot(ctx, "", emptyList(), StopReason.CANCELLED)
+                                publishOutcome(
+                                    snapshot,
+                                    (finalizer().persist(snapshot) { true } as TurnPersistResult.Committed).message,
+                                )
+                            }
+                            onDone(StopReason.CANCELLED)
+                            return@channelFlow
+                        }
+
+                        val toolCall = VaultAgentLoop.parseToolCall(stepText)
+                        if (toolCall == null || toolCall == lastToolCall) {
+                            // Not a valid new tool call — fall through to the final streaming answer.
+                            break
+                        }
+                        lastToolCall = toolCall
+                        val execution =
+                            VaultAgentLoop.execute(tools, toolCall) { syntheticChunkId-- }
+                        activitySteps += execution.activityStep
+                        for (item in execution.retrievedItems) {
+                            if (seenEvidenceKeys.add(item.docId to item.text)) {
+                                agentRetrieved += item
+                                agentGatheredEvidence = true
+                            }
+                        }
+                        // Only fixed non-content status enters synthetic turn history; all untrusted
+                        // vault text stays inside PromptGuard-wrapped <<<DATA N>>> blocks in `agentRetrieved`.
+                        agentHistory +=
+                            Message(
+                                id = "agent-call-$step",
+                                chatDocId = chatDocId,
+                                role = Role.ASSISTANT,
+                                contentMd = "Checked vault via ${toolCall.name}.",
+                                modelId = modelId,
+                                retrievedChunks = emptyList(),
+                                createdAt = 0L,
+                            )
+                        agentHistory +=
+                            Message(
+                                id = "agent-obs-$step",
+                                chatDocId = chatDocId,
+                                role = Role.USER,
+                                contentMd = execution.statusSummary,
+                                modelId = null,
+                                retrievedChunks = emptyList(),
+                                createdAt = 0L,
+                            )
+                    }
+                    finalPromptHistory = agentHistory
+                    finalRetrieved = agentRetrieved.toList()
+                }
+
+                val assembled = assemblePrompt(finalPromptHistory, finalRetrieved, text)
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                 val contextCurrent =
                     contextRequest == null ||
@@ -639,6 +1002,7 @@ public class SendPipeline(
                     !contextCurrent ||
                         (
                             answerScope == AnswerScope.KNOWLEDGE &&
+                                !agentGatheredEvidence &&
                                 !hasSurvivingThreadRef &&
                                 !retrievalService.acceptsEvidence(text, assembled.citations.values.toList())
                         )
@@ -648,7 +1012,7 @@ public class SendPipeline(
                     if (noEvidence) {
                         promptAssembler
                             .assemble(
-                                persona,
+                                promptPersona,
                                 priorHistory,
                                 emptyList(),
                                 text,
@@ -656,7 +1020,7 @@ public class SendPipeline(
                                 countTokens,
                                 answerScope,
                             ).copy(
-                                droppedRetrievedItems = retrieved.size,
+                                droppedRetrievedItems = finalRetrieved.size,
                                 formattedTokens = null,
                             )
                     } else {
@@ -664,7 +1028,14 @@ public class SendPipeline(
                     }
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                 val context =
-                    TurnPromptContext(turn, retrieved, finalAssembly, modelId, noEvidence, activitySteps.toList())
+                    TurnPromptContext(
+                        turn,
+                        finalRetrieved,
+                        finalAssembly,
+                        modelId,
+                        noEvidence,
+                        activitySteps.toList(),
+                    )
                 onContext(context)
                 if (noEvidence) {
                     val segments = listOf(Segment.Text(NO_KNOWLEDGE_EVIDENCE))
@@ -751,6 +1122,33 @@ public class SendPipeline(
                 turnGate.unlock()
             }
         }.buffer(Channel.UNLIMITED)
+
+    private fun effectivePersona(
+        base: Persona?,
+        mode: ChatInteractionMode,
+        answerScope: AnswerScope,
+        systemInstructionOverride: String? = null,
+    ): Persona? {
+        val addition =
+            when {
+                !systemInstructionOverride.isNullOrBlank() -> systemInstructionOverride.trim()
+                mode == ChatInteractionMode.PLAN -> VaultAgentLoop.PLAN_SYSTEM_INSTRUCTIONS
+                mode == ChatInteractionMode.AGENT && answerScope == AnswerScope.KNOWLEDGE ->
+                    VaultAgentLoop.AGENT_SYSTEM_INSTRUCTIONS
+                else -> null
+            } ?: return base
+        val combined =
+            listOfNotNull(base?.systemPrompt?.trim()?.takeIf { it.isNotEmpty() }, addition)
+                .joinToString("\n\n")
+        return base?.copy(systemPrompt = combined)
+            ?: Persona(
+                id = "mode-overlay",
+                name = "Skein",
+                systemPrompt = combined,
+                defaultModel = null,
+                createdAt = 0L,
+            )
+    }
 
     private companion object {
         val COALESCE_INTERVAL_DEFAULT: Duration = 30.milliseconds

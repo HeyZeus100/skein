@@ -17,6 +17,8 @@ import app.skein.core.rag.chat.Segment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Immutable model selection; preparing it happens only when this turn reaches the engine queue. */
 public class TurnModelSelection(
@@ -31,6 +33,7 @@ public class PreparedChatTurn internal constructor(
     internal val answerScope: AnswerScope,
     internal val params: SamplingParams,
     internal val selectedModel: TurnModelSelection?,
+    internal val interactionMode: ChatInteractionMode = ChatInteractionMode.CHAT,
 ) {
     public val chatId: DocId get() = user.chatDocId
 }
@@ -120,6 +123,14 @@ internal class TurnFinalizer(
                                 citations = CitationRecords.fromStream(snapshot.context.assembled, snapshot.segments),
                             ),
                         )
+                    if (snapshot.reason != StopReason.CANCELLED && containsPendingApprovalBlock(snapshot.text)) {
+                        val chatDoc = repository.getDocument(snapshot.context.turn.chatId)
+                        if (chatDoc != null && !ChatThreadMetadata.needsApproval(chatDoc)) {
+                            val updated = chatDoc.frontmatter.toMutableMap()
+                            updated[ChatThreadMetadata.NEEDS_APPROVAL_KEY] = JsonPrimitive(true)
+                            repository.updateFrontmatter(chatDoc.id, JsonObject(updated))
+                        }
+                    }
                     if (closed || !mayWrite()) throw PersistenceRevoked()
                     // The post-COMMIT hook records success before dispatch/cancellation can
                     // hide it from Stop/lock and cause a second assistant append.

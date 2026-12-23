@@ -27,6 +27,12 @@ data class ChatHistoryItem(
     val preview: String? = null,
     /** CHAT_UX_SPEC.md §12.3: a turn is running in this chat. */
     val isAnswering: Boolean = false,
+    /** Thread has a pending approval card (note edit diff, plan, or question). */
+    val needsApproval: Boolean = false,
+    /** True when this conversation was branched or compacted from another thread. */
+    val isBranch: Boolean = false,
+    /** Number of direct child branches or side chats spawned from this thread. */
+    val branchCount: Int = 0,
     /** The open chat (IA §3.3): painted `secondaryContainer`, exposes `selected = true`. */
     val isSelected: Boolean = false,
     val spaceId: String? = null,
@@ -35,6 +41,8 @@ data class ChatHistoryItem(
     val isArchived: Boolean = false,
     val isSnoozed: Boolean = false,
     val onOpen: () -> Unit,
+    /** Null hides the row's Branch tree action. */
+    val onShowBranches: (() -> Unit)? = null,
     /** Null hides the row's Pin/Unpin action. */
     val onTogglePin: (() -> Unit)? = null,
     /** Null hides the row's Snooze… / Wake thread action. */

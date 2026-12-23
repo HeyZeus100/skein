@@ -184,6 +184,11 @@ Keep citations to the source notes inline."""
             "/settings",
             "/mac",
             "/extra-work",
+            "/plan",
+            "/agent",
+            "/compact",
+            "/branches",
+            "/compare",
         )
     private val NON_SLUG = Regex("""[^a-z0-9_-]+""")
     private const val MAX_SLASH_CHARS = 36

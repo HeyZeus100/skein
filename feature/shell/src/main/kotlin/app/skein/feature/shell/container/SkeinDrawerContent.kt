@@ -254,16 +254,31 @@ fun ChatHistoryRow(
     item: ChatHistoryItem,
     modifier: Modifier = Modifier,
 ) {
+    val trailingStatus =
+        when {
+            item.isAnswering -> "Answering…"
+            item.needsApproval -> "Review"
+            else -> item.timeLabel
+        }
     SkeinListRow(
         title = item.title,
         onClick = item.onOpen,
         modifier = modifier,
         leadingIcon = if (item.isPinned) SkeinIcons.Pin else null,
         supportingText = item.preview,
-        trailingMeta = if (item.isAnswering) "Answering…" else item.timeLabel,
+        trailingMeta = trailingStatus,
         selected = item.isSelected,
         menuActions =
             listOfNotNull(
+                item.onShowBranches
+                    ?.takeIf { item.branchCount > 0 || item.isBranch }
+                    ?.let {
+                        SkeinAction(
+                            label = "Branch tree",
+                            icon = SkeinIcons.Graph,
+                            onClick = it,
+                        )
+                    },
                 item.onTogglePin?.let {
                     SkeinAction(
                         label = if (item.isPinned) "Unpin" else "Pin",

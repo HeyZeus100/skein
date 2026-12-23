@@ -38,6 +38,7 @@ import app.skein.core.model.DocumentKind
 import app.skein.core.model.FileLifecycle
 import app.skein.core.model.IndexStore
 import app.skein.core.model.Persona
+import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
 import app.skein.core.navigation.ConnectionsKey
 import app.skein.core.navigation.Destination
@@ -50,8 +51,10 @@ import app.skein.core.navigation.SkeinKey
 import app.skein.core.navigation.TransientKey
 import app.skein.core.navigation.TransientKind
 import app.skein.core.navigation.contentKey
+import app.skein.core.vault.session.UnlockState
 import app.skein.feature.editor.backlinks.BacklinksDrawer
 import app.skein.feature.editor.backlinks.rememberBacklinksState
+import app.skein.feature.editor.notetab.InlineAiRunner
 import app.skein.feature.editor.notetab.NoteDeletionRegistry
 import app.skein.feature.editor.notetab.NoteTab
 import app.skein.feature.shell.host.EntryAction
@@ -73,6 +76,7 @@ import app.skein.feature.timeline.TimelineScreen
 import app.skein.feature.timeline.rememberTimelineState
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
@@ -91,6 +95,9 @@ class KnowledgeEntryDeps(
     val preparation: Flow<KnowledgePreparation> = flowOf(KnowledgePreparation()),
     val onDelete: ((DocId) -> Unit)? = null,
     val noteDeletions: NoteDeletionRegistry? = null,
+    val inlineAiRunner: InlineAiRunner? = null,
+    val onAskInChat: ((noteTitle: String, snippet: String, noteSpaceId: PersonaId?) -> Unit)? = null,
+    val unlockState: StateFlow<UnlockState>? = null,
 )
 
 /** Counts from the current ingest pass, supplied by the app; a notification never sets this state. */
@@ -317,7 +324,10 @@ private fun NoteRoute(
             writer = null
         },
         navigationIcon = if (hasNav) ({ shell.EntryNavButton(key) }) else null,
+        unlockState = deps.unlockState,
         noteDeletions = deps.noteDeletions,
+        inlineAiRunner = deps.inlineAiRunner,
+        onAskInChat = deps.onAskInChat,
         onDelete =
             deps.onDelete
                 ?.takeIf {

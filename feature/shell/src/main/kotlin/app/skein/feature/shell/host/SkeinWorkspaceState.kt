@@ -15,6 +15,8 @@ import app.skein.core.navigation.FileKey
 import app.skein.core.navigation.NewChatKey
 import app.skein.core.navigation.NewNoteKey
 import app.skein.core.navigation.NoteKey
+import app.skein.core.navigation.ObjectKind
+import app.skein.core.navigation.OpenMode
 import app.skein.core.navigation.SkeinId
 import app.skein.core.navigation.SkeinKey
 import app.skein.core.navigation.SkeinNavigationState
@@ -80,6 +82,48 @@ class SkeinWorkspaceState internal constructor(
     }
 
     fun shell(pane: WorkspacePane): SkeinShellState = if (pane == WorkspacePane.PRIMARY) primary else secondary
+
+    fun paneOf(shell: SkeinShellState): WorkspacePane =
+        if (shell === primary) WorkspacePane.PRIMARY else WorkspacePane.SECONDARY
+
+    /**
+     * Enables split view and opens [rawDocId] in the peer pane without leaving [fromPane].
+     * If [rawDocId] is retained on an inactive stack of [fromPane], prunes that inactive reference
+     * first so the single-mutable-owner guard never hijacks [fromPane] away from the user's chat.
+     */
+    fun openBeside(
+        fromPane: WorkspacePane,
+        rawDocId: String,
+        kind: ObjectKind = ObjectKind.NOTE,
+    ) {
+        val origin = shell(fromPane)
+        val isActiveInOrigin = origin.nav.currentStack.any { mutableDocument(it, origin.nav) == rawDocId }
+        if (isActiveInOrigin) return
+        val retainedInOrigin =
+            Destination.entries.any { dest ->
+                dest != origin.nav.topLevel &&
+                    origin.nav.stack(dest).any { mutableDocument(it, origin.nav) == rawDocId }
+            }
+        if (retainedInOrigin) {
+            origin.pruneDocument(rawDocId)
+        }
+        splitRequested = true
+        val peer = shell(other(fromPane))
+        peer.navigate { openDocument(it, rawDocId, kind, OpenMode.GO_TO) }
+    }
+
+    /** Returns the raw document id of the active Note open in the peer pane when split view is active, or null. */
+    fun activeNoteIdInOtherPane(fromPane: WorkspacePane): String? {
+        if (!splitRequested) return null
+        val peer = shell(other(fromPane))
+        if (peer.nav.topLevel != Destination.KNOWLEDGE) return null
+        val top = peer.nav.stack(Destination.KNOWLEDGE).lastOrNull() ?: return null
+        return when (top) {
+            is NoteKey -> top.docId.value
+            is TransientKey -> if (top.kind == TransientKind.NOTE) peer.nav.rawIdOf(top) else null
+            else -> null
+        }
+    }
 
     fun activate(pane: WorkspacePane) {
         if (activePane != pane) beforeActivate?.invoke()

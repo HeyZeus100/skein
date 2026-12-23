@@ -52,7 +52,7 @@ internal fun requestChatDelete(
     if (chatDeleteDisabledReason(turns?.state(chatId)?.value?.turn) == null) request(chatId)
 }
 
-/** Stored chat overflow menu: Side chat, Find, Fork, Pin/Unpin, Archive/Unarchive, Rename, Snooze, and Delete. */
+/** Stored chat overflow menu: Side chat, Find, Fork, Branch tree, Compact, Pin/Unpin, Archive/Unarchive, Rename, Snooze, and Delete. */
 @Composable
 internal fun ChatDeleteMenu(
     disabledReason: String?,
@@ -63,6 +63,8 @@ internal fun ChatDeleteMenu(
     onSideChat: (() -> Unit)? = null,
     onFindInChat: (() -> Unit)? = null,
     onForkChat: (() -> Unit)? = null,
+    onShowBranches: (() -> Unit)? = null,
+    onCompactChat: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onSnooze: (() -> Unit)? = null,
     onTogglePin: (() -> Unit)? = null,
@@ -77,6 +79,8 @@ internal fun ChatDeleteMenu(
         onSideChat != null ||
             onFindInChat != null ||
             onForkChat != null ||
+            onShowBranches != null ||
+            onCompactChat != null ||
             onRename != null ||
             onSnooze != null ||
             onTogglePin != null ||
@@ -113,6 +117,26 @@ internal fun ChatDeleteMenu(
                     onClick = {
                         expanded = false
                         fork()
+                    },
+                )
+            }
+            onShowBranches?.let { showBranches ->
+                DropdownMenuItem(
+                    text = { Text("Branch tree", style = MaterialTheme.typography.bodyLarge) },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Graph), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        showBranches()
+                    },
+                )
+            }
+            onCompactChat?.let { compact ->
+                DropdownMenuItem(
+                    text = { Text("Compact thread", style = MaterialTheme.typography.bodyLarge) },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Context), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        compact()
                     },
                 )
             }

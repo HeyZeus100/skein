@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.designsystem.components.SkeinOutlinedButton
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.designsystem.theme.LocalSkeinColors
 import app.skein.core.designsystem.theme.SkeinSize
@@ -84,22 +85,29 @@ public data class NoteEditCardState(
     val writtenDocId: DocId? = null,
 )
 
-/** Finds a note by trimmed title strictly within [spaceId] (never crossing Spaces). */
+/** Finds a note by trimmed title strictly within [spaceId] (with default-Space equivalence when provided). */
 public suspend fun findNoteInSpace(
     repository: VaultRepository,
     spaceId: PersonaId?,
     rawTitle: String,
+    defaultSpaceId: PersonaId? = null,
 ): Document? {
     val normalizedTitle = normalizeProposedNoteTitle(rawTitle)
+    val filterId =
+        if (defaultSpaceId != null && (spaceId == defaultSpaceId || spaceId == null)) {
+            null
+        } else {
+            spaceId
+        }
     val notes =
         repository
             .observeTimeline(
-                TimelineFilter(personaId = spaceId, kinds = setOf(DocumentKind.NOTE)),
+                TimelineFilter(personaId = filterId, kinds = setOf(DocumentKind.NOTE)),
                 limit = SPACE_NOTE_LOOKUP_LIMIT,
             ).first()
     return notes.firstOrNull {
         it.kind == DocumentKind.NOTE &&
-            it.personaId == spaceId &&
+            belongsToSpace(it.personaId, spaceId, defaultSpaceId) &&
             it.title.trim() == normalizedTitle
     }
 }
@@ -212,11 +220,12 @@ public suspend fun applyProposedNoteEdit(
     expectedDocId: DocId? = null,
     expectedOriginalBody: String? = null,
     checkBaseline: Boolean = false,
+    defaultSpaceId: PersonaId? = null,
 ): Document {
     val normalizedTitle = normalizeProposedNoteTitle(proposal.noteTitle)
     var written: Document? = null
     repository.transaction {
-        val existing = findNoteInSpace(repository, spaceId, normalizedTitle)
+        val existing = findNoteInSpace(repository, spaceId, normalizedTitle, defaultSpaceId)
         if (checkBaseline) {
             if (expectedDocId == null) {
                 if (existing != null) {
@@ -326,45 +335,71 @@ public fun NoteEditDiffCard(
         }
         HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
         if (expanded) {
-            val previewLines = diff.take(MAX_PREVIEW_LINES)
+            var showAllDiffLines by remember(proposal, originalBody) { mutableStateOf(false) }
+            val focusedRows = remember(diff) { buildFocusedDiffRows(diff) }
+            val visibleRows =
+                if (showAllDiffLines) focusedRows else focusedRows.take(MAX_PREVIEW_LINES)
             Column(Modifier.fillMaxWidth().padding(vertical = SkeinSpacing.space4)) {
-                previewLines.forEach { line ->
-                    val bg =
-                        when (line.kind) {
-                            DiffLineKind.ADDED -> extended.successContainer.copy(alpha = 0.45f)
-                            DiffLineKind.REMOVED -> colors.errorContainer.copy(alpha = 0.55f)
-                            DiffLineKind.CONTEXT -> Color.Transparent
+                visibleRows.forEach { row ->
+                    when (row) {
+                        is FocusedDiffRow.Skipped -> {
+                            Text(
+                                text = "… ${row.count} unchanged lines",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                modifier =
+                                    Modifier.padding(
+                                        horizontal = SkeinSpacing.space12,
+                                        vertical = 2.dp,
+                                    ),
+                            )
                         }
-                    val fg =
-                        when (line.kind) {
-                            DiffLineKind.ADDED -> extended.onSuccessContainer
-                            DiffLineKind.REMOVED -> colors.onErrorContainer
-                            DiffLineKind.CONTEXT -> colors.onSurfaceVariant
+                        is FocusedDiffRow.Line -> {
+                            val line = row.line
+                            val bg =
+                                when (line.kind) {
+                                    DiffLineKind.ADDED -> extended.successContainer.copy(alpha = 0.45f)
+                                    DiffLineKind.REMOVED -> colors.errorContainer.copy(alpha = 0.55f)
+                                    DiffLineKind.CONTEXT -> Color.Transparent
+                                }
+                            val fg =
+                                when (line.kind) {
+                                    DiffLineKind.ADDED -> extended.onSuccessContainer
+                                    DiffLineKind.REMOVED -> colors.onErrorContainer
+                                    DiffLineKind.CONTEXT -> colors.onSurfaceVariant
+                                }
+                            val prefix =
+                                when (line.kind) {
+                                    DiffLineKind.ADDED -> "+"
+                                    DiffLineKind.REMOVED -> "-"
+                                    DiffLineKind.CONTEXT -> " "
+                                }
+                            Text(
+                                text = "$prefix ${line.text}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = fg,
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(bg)
+                                        .padding(horizontal = SkeinSpacing.space12, vertical = 2.dp),
+                            )
                         }
-                    val prefix =
-                        when (line.kind) {
-                            DiffLineKind.ADDED -> "+"
-                            DiffLineKind.REMOVED -> "-"
-                            DiffLineKind.CONTEXT -> " "
-                        }
-                    Text(
-                        text = "$prefix ${line.text}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = fg,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .background(bg)
-                                .padding(horizontal = SkeinSpacing.space12, vertical = 2.dp),
-                    )
+                    }
                 }
-                if (diff.size > MAX_PREVIEW_LINES) {
-                    Text(
-                        text = "… ${diff.size - MAX_PREVIEW_LINES} more lines",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space4),
-                    )
+                if (focusedRows.size > MAX_PREVIEW_LINES) {
+                    SkeinTextButton(
+                        onClick = { showAllDiffLines = !showAllDiffLines },
+                        modifier = Modifier.padding(horizontal = SkeinSpacing.space4),
+                    ) {
+                        Text(
+                            if (showAllDiffLines) {
+                                "Show fewer lines"
+                            } else {
+                                "Show all ${focusedRows.size} diff lines"
+                            },
+                        )
+                    }
                 }
             }
             HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
@@ -435,6 +470,50 @@ public fun NoteEditDiffCard(
             }
         }
     }
+}
+
+internal sealed interface FocusedDiffRow {
+    data class Line(
+        val line: DiffLine,
+    ) : FocusedDiffRow
+
+    data class Skipped(
+        val count: Int,
+    ) : FocusedDiffRow
+}
+
+/**
+ * Collapses long unchanged `CONTEXT` stretches while keeping every changed line
+ * plus [contextRadius] surrounding lines visible, so edits past line 40 are never hidden.
+ */
+internal fun buildFocusedDiffRows(
+    diff: List<DiffLine>,
+    contextRadius: Int = 2,
+): List<FocusedDiffRow> {
+    if (diff.isEmpty()) return emptyList()
+    val hasChanges = diff.any { it.kind != DiffLineKind.CONTEXT }
+    if (!hasChanges) return diff.map { FocusedDiffRow.Line(it) }
+    val keep = BooleanArray(diff.size)
+    for (i in diff.indices) {
+        if (diff[i].kind != DiffLineKind.CONTEXT) {
+            val from = (i - contextRadius).coerceAtLeast(0)
+            val to = (i + contextRadius).coerceAtMost(diff.lastIndex)
+            for (k in from..to) keep[k] = true
+        }
+    }
+    val out = mutableListOf<FocusedDiffRow>()
+    var i = 0
+    while (i < diff.size) {
+        if (keep[i]) {
+            out += FocusedDiffRow.Line(diff[i])
+            i++
+        } else {
+            val start = i
+            while (i < diff.size && !keep[i]) i++
+            out += FocusedDiffRow.Skipped(i - start)
+        }
+    }
+    return out
 }
 
 private const val MAX_LCS_CELLS = 40_000L

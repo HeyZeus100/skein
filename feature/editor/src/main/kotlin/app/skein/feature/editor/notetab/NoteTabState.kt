@@ -19,6 +19,7 @@ import app.skein.core.model.DocumentKind
 import app.skein.core.model.FrontmatterKeys
 import app.skein.core.model.IndexStore
 import app.skein.core.model.NewDocument
+import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
 import app.skein.core.vault.codec.Frontmatter
 import app.skein.core.vault.export.ExportServiceImpl
@@ -242,6 +243,10 @@ public class NoteTabState(
     public var title: String by mutableStateOf("")
         private set
 
+    /** Owning Space of the loaded document (null when unassigned/default Space). */
+    public var spaceId: PersonaId? by mutableStateOf(null)
+        private set
+
     /** `true` until the initial [VaultRepository.getDocument] read completes. */
     public var loading: Boolean by mutableStateOf(true)
         private set
@@ -410,6 +415,7 @@ public class NoteTabState(
             }
             title = document.title
             lastSavedTitle = document.title
+            spaceId = document.personaId
             editorState =
                 EditorState(
                     initial = TextFieldValue(Frontmatter.render(document.frontmatter, document.bodyMd.orEmpty())),

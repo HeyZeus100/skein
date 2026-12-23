@@ -3,17 +3,22 @@ package app.skein.feature.chat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,16 +28,39 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinOutlinedButton
 import app.skein.core.designsystem.components.SkeinTextButton
+import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.LocalSkeinColors
 import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.designsystem.theme.SkeinSpacing
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 public const val MERMAID_CARD_TEST_TAG: String = "app.skein.feature.chat.MermaidCard"
 public const val MATH_CARD_TEST_TAG: String = "app.skein.feature.chat.MathCard"
+public const val PLAN_CARD_TEST_TAG: String = "app.skein.feature.chat.PlanCard"
+public const val PLAN_APPROVE_TEST_TAG: String = "app.skein.feature.chat.PlanApprove"
+public const val PLAN_SAVE_TEST_TAG: String = "app.skein.feature.chat.PlanSave"
+public const val QUESTION_CARD_TEST_TAG: String = "app.skein.feature.chat.QuestionCard"
+
+public fun questionOptionTestTag(index: Int): String = "$QUESTION_CARD_TEST_TAG.option.$index"
+
+public data class PlanStep(
+    val text: String,
+    val checked: Boolean = false,
+)
 
 /** Rich structured blocks parsed out of assistant replies alongside normal Markdown. */
 public sealed interface RichBlock {
@@ -53,6 +81,18 @@ public sealed interface RichBlock {
     public data class NoteEdit(
         val proposal: ProposedNoteEdit,
     ) : RichBlock
+
+    public data class Plan(
+        val title: String,
+        val steps: List<PlanStep>,
+        val rawMarkdown: String,
+    ) : RichBlock
+
+    public data class Question(
+        val prompt: String,
+        val options: List<String>,
+        val multiSelect: Boolean = false,
+    ) : RichBlock
 }
 
 public data class MermaidEdge(
@@ -69,6 +109,8 @@ public data class MermaidDiagram(
 
 private val FENCE_START = Regex("^(`{3,}|~{3,})([a-zA-Z0-9_-]*)(.*)$")
 private val EDIT_NOTE_ATTR = Regex("""note\s*=\s*"([^"]{1,200})"""")
+private val PLAN_TITLE_ATTR = Regex("""title\s*=\s*"([^"]{1,200})"""")
+private val PLAN_STEP_PREFIX = Regex("""^(?:[-*]\s*\[([ xX])]\s*|(?:\d+[.)]|[-*])\s+)(.+)$""")
 private val DISPLAY_MATH_DOLLAR = Regex("""\$\$([\s\S]+?)\$\$""")
 private val DISPLAY_MATH_BRACKET = Regex("""\\\[([\s\S]+?)\\]""")
 private val INLINE_MATH_DOLLAR = Regex("""(?<!\\)\$(?!\s)(?!\d[\d,.]*(?:\s|$))([^$\n]+?)(?<!\s)\$""")
@@ -89,7 +131,8 @@ private val FLOW_EDGE_REGEX =
     )
 private val SEQ_EDGE_REGEX = Regex("""^\s*([^:\n\r>-]+?)\s*(?:->>|-->>|->|-->)\s*([^:\n\r>-]+?)\s*:\s*(.+)$""")
 
-private val SPECIAL_FENCE_LANGS = setOf("mermaid", "math", "latex", "tex", "note-edit", "edit-note")
+private val SPECIAL_FENCE_LANGS =
+    setOf("mermaid", "math", "latex", "tex", "note-edit", "edit-note", "plan", "question")
 private const val MAX_RENDERED_EDGES = 30
 
 /**
@@ -140,10 +183,34 @@ public fun splitRichBlocks(text: String): List<RichBlock> {
             if (fence[0] == '`' && lang in SPECIAL_FENCE_LANGS) {
                 val bodyLines = mutableListOf<String>()
                 var closed = false
+                var nestedCodeOpen = false
+                val isNoteEdit = lang == "note-edit" || lang == "edit-note"
                 var j = i + 1
                 while (j < lines.size) {
                     val closeCandidate = lines[j].trim()
-                    if (closeCandidate.length >= fence.length && closeCandidate.all { it == '`' }) {
+                    if (isNoteEdit && fence.length == 3) {
+                        val innerMatch = FENCE_START.matchEntire(closeCandidate)
+                        if (!nestedCodeOpen &&
+                            innerMatch != null &&
+                            innerMatch.groupValues[1].length >= 3 &&
+                            innerMatch.groupValues[2].isNotEmpty()
+                        ) {
+                            nestedCodeOpen = true
+                            bodyLines += lines[j]
+                            j++
+                            continue
+                        }
+                        if (nestedCodeOpen &&
+                            closeCandidate.length >= 3 &&
+                            closeCandidate.all { it == '`' }
+                        ) {
+                            nestedCodeOpen = false
+                            bodyLines += lines[j]
+                            j++
+                            continue
+                        }
+                    }
+                    if (!nestedCodeOpen && closeCandidate.length >= fence.length && closeCandidate.all { it == '`' }) {
                         closed = true
                         break
                     }
@@ -162,8 +229,36 @@ public fun splitRichBlocks(text: String): List<RichBlock> {
                                     .find(rest)
                                     ?.groupValues
                                     ?.get(1)
-                                    ?.trim() ?: "Proposed note"
-                            blocks += RichBlock.NoteEdit(ProposedNoteEdit(noteTitle = title, proposedBody = body))
+                                    ?.trim()
+                                    ?.takeIf { it.isNotEmpty() }
+                            if (title != null) {
+                                blocks += RichBlock.NoteEdit(ProposedNoteEdit(noteTitle = title, proposedBody = body))
+                            } else {
+                                blocks += RichBlock.Markdown(body)
+                            }
+                        }
+                        "plan" -> {
+                            val title =
+                                PLAN_TITLE_ATTR
+                                    .find(rest)
+                                    ?.groupValues
+                                    ?.get(1)
+                                    ?.trim()
+                                    ?.takeIf { it.isNotEmpty() } ?: "Proposed plan"
+                            val steps = parsePlanSteps(body)
+                            if (steps.isNotEmpty()) {
+                                blocks += RichBlock.Plan(title = title, steps = steps, rawMarkdown = body)
+                            } else {
+                                blocks += RichBlock.Markdown(body)
+                            }
+                        }
+                        "question" -> {
+                            val q = parseQuestionBlock(body)
+                            if (q != null) {
+                                blocks += q
+                            } else {
+                                blocks += RichBlock.Markdown(body)
+                            }
                         }
                     }
                     i = j + 1
@@ -570,5 +665,283 @@ internal fun MathBlockCard(
             color = colors.onSurface,
             modifier = Modifier.padding(SkeinSpacing.space12),
         )
+    }
+}
+
+internal fun parsePlanSteps(body: String): List<PlanStep> =
+    body
+        .lines()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .mapNotNull { line ->
+            val match = PLAN_STEP_PREFIX.matchEntire(line)
+            if (match != null) {
+                val checked = match.groupValues[1].equals("x", ignoreCase = true)
+                val text = match.groupValues[2].trim()
+                if (text.isNotEmpty()) PlanStep(text = text, checked = checked) else null
+            } else {
+                PlanStep(text = line, checked = false)
+            }
+        }.take(20)
+
+internal fun parseQuestionBlock(body: String): RichBlock.Question? {
+    val trimmed = body.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("{")) {
+        val obj =
+            try {
+                Json.parseToJsonElement(trimmed) as? JsonObject
+            } catch (_: Exception) {
+                null
+            } ?: return null
+        val prompt =
+            (obj["prompt"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (obj["question"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: return null
+        val options =
+            (obj["options"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                ?.distinct()
+                ?.take(8)
+                .orEmpty()
+        if (prompt.isEmpty() || options.size < 2) return null
+        val multi = (obj["multiSelect"] as? JsonPrimitive)?.booleanOrNull == true
+        return RichBlock.Question(prompt = prompt, options = options, multiSelect = multi)
+    }
+    val lines = trimmed.lines().map(String::trim).filter(String::isNotEmpty)
+    if (lines.size < 3) return null
+    val prompt =
+        lines
+            .first()
+            .removePrefix("Q:")
+            .removePrefix("Question:")
+            .trim()
+    val options =
+        lines
+            .drop(1)
+            .map { it.removePrefix("-").removePrefix("*").trim() }
+            .filter(String::isNotEmpty)
+            .distinct()
+            .take(8)
+    return if (prompt.isNotEmpty() && options.size >= 2) {
+        RichBlock.Question(prompt = prompt, options = options)
+    } else {
+        null
+    }
+}
+
+/** T3-style collapsible interactive Plan Card with Approve & run and Save to Knowledge actions. */
+@Composable
+internal fun PlanCard(
+    block: RichBlock.Plan,
+    onApproveAndRun: (() -> Unit)?,
+    onSaveToKnowledge: (() -> Unit)?,
+    savedToKnowledge: Boolean = false,
+    approved: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalSkeinColors.current
+    val shape = MaterialTheme.shapes.small
+    val checks = remember(block) { mutableStateMapOf<Int, Boolean>() }
+    val doneCount = block.steps.indices.count { checks[it] ?: block.steps[it].checked }
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .testTag(PLAN_CARD_TEST_TAG)
+                .clip(shape)
+                .background(colors.surfaceContainerLow)
+                .border(SkeinSize.hairline, colors.outlineVariant, shape),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space8),
+        ) {
+            Icon(
+                painter = painterResource(SkeinIcons.Check),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(SkeinSize.iconChip),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = block.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Plan · $doneCount / ${block.steps.size} steps",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(vertical = SkeinSpacing.space4),
+        ) {
+            block.steps.forEachIndexed { idx, step ->
+                val isChecked = checks[idx] ?: step.checked
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { checks[idx] = !isChecked }
+                            .padding(horizontal = SkeinSpacing.space8, vertical = 2.dp),
+                ) {
+                    Checkbox(
+                        checked = isChecked,
+                        onCheckedChange = { checks[idx] = it },
+                    )
+                    Text(
+                        text = step.text,
+                        style =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                            ),
+                        color = if (isChecked) colors.onSurfaceVariant else colors.onSurface,
+                        modifier = Modifier.weight(1f).padding(end = SkeinSpacing.space8),
+                    )
+                }
+            }
+        }
+        if (onApproveAndRun != null || onSaveToKnowledge != null) {
+            HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space8),
+            ) {
+                if (onApproveAndRun != null) {
+                    if (approved) {
+                        Text(
+                            text = "Plan approved",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = extended.success,
+                        )
+                    } else {
+                        SkeinButton(
+                            onClick = onApproveAndRun,
+                            modifier = Modifier.testTag(PLAN_APPROVE_TEST_TAG),
+                        ) {
+                            Text("Approve & run")
+                        }
+                    }
+                }
+                if (onSaveToKnowledge != null) {
+                    if (savedToKnowledge) {
+                        Text(
+                            text = "Saved to notes",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    } else {
+                        SkeinOutlinedButton(
+                            onClick = onSaveToKnowledge,
+                            modifier = Modifier.testTag(PLAN_SAVE_TEST_TAG),
+                        ) {
+                            Text("Save note")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** T3-style in-chat multiple-choice Question Card: tapping an option submits the structured answer. */
+@Composable
+internal fun QuestionCard(
+    block: RichBlock.Question,
+    selectedAnswer: String?,
+    onAnswer: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalSkeinColors.current
+    val shape = MaterialTheme.shapes.small
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .testTag(QUESTION_CARD_TEST_TAG)
+                .clip(shape)
+                .background(colors.surfaceContainerLow)
+                .border(SkeinSize.hairline, colors.outlineVariant, shape),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
+            modifier = Modifier.fillMaxWidth().padding(SkeinSpacing.space12),
+        ) {
+            Text(
+                text = "Decision needed",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.primary,
+            )
+            Text(
+                text = block.prompt,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurface,
+            )
+        }
+        HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
+        Column(
+            verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
+            modifier = Modifier.fillMaxWidth().padding(SkeinSpacing.space8),
+        ) {
+            block.options.forEachIndexed { idx, option ->
+                val chosen = selectedAnswer == option
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(shape)
+                            .background(if (chosen) colors.secondaryContainer else colors.surfaceContainerHigh)
+                            .border(
+                                SkeinSize.hairline,
+                                if (chosen) colors.primary else colors.outlineVariant,
+                                shape,
+                            ).clickable(enabled = selectedAnswer == null && onAnswer != null) {
+                                onAnswer?.invoke(option)
+                            }.testTag(questionOptionTestTag(idx))
+                            .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space8),
+                ) {
+                    Text(
+                        text = "${idx + 1}.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        text = option,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (chosen) colors.onSecondaryContainer else colors.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (chosen) {
+                        Icon(
+                            painter = painterResource(SkeinIcons.Check),
+                            contentDescription = "Selected",
+                            tint = extended.success,
+                            modifier = Modifier.size(SkeinSize.iconChip),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

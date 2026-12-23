@@ -18,11 +18,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.skein.BuildConfig
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.inference.models.DeleteOutcome
+import app.skein.core.model.AnswerScope
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.NewDocument
 import app.skein.core.model.PersonaService
@@ -31,18 +33,26 @@ import app.skein.core.navigation.ChatKey
 import app.skein.core.navigation.Destination
 import app.skein.core.navigation.NewChatKey
 import app.skein.core.navigation.NewNoteKey
+import app.skein.core.navigation.ObjectKind
 import app.skein.core.navigation.SettingsCategory
 import app.skein.core.navigation.SettingsCategoryKey
 import app.skein.core.navigation.SkeinId
 import app.skein.core.navigation.TransientKey
 import app.skein.core.navigation.TransientKind
 import app.skein.core.navigation.destination
+import app.skein.core.rag.chat.Segment
+import app.skein.feature.chat.ChatBranchTreeDialog
 import app.skein.feature.chat.ChatBranching
+import app.skein.feature.chat.ChatCompaction
+import app.skein.feature.chat.ChatInteractionMode
 import app.skein.feature.chat.ChatKnowledge
 import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatModelStatus
 import app.skein.feature.chat.ChatThreadMetadata
+import app.skein.feature.chat.CompareModelsDialog
 import app.skein.feature.chat.LocalSkills
+import app.skein.feature.chat.belongsToSpace
+import app.skein.feature.chat.buildConversationTree
 import app.skein.feature.chat.entries.ChatDetailPlaceholder
 import app.skein.feature.chat.entries.ChatEntry
 import app.skein.feature.chat.entries.ChatEntryDeps
@@ -52,6 +62,7 @@ import app.skein.feature.editor.entries.KnowledgeDetailPlaceholder
 import app.skein.feature.editor.entries.KnowledgeEntry
 import app.skein.feature.editor.entries.KnowledgeEntryDeps
 import app.skein.feature.editor.entries.KnowledgePreparation
+import app.skein.feature.editor.notetab.InlineAiRunner
 import app.skein.feature.graph.entries.GraphEntry
 import app.skein.feature.graph.entries.GraphEntryDeps
 import app.skein.feature.models.ModelListItem
@@ -76,12 +87,16 @@ import app.skein.models.ModelImportOutcome
 import app.skein.models.ModelImportState
 import app.skein.models.ModelServices
 import app.skein.vault.VaultSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 
 /** Shared vault services with independently scoped navigation and entry state in each work area. */
 @Composable
@@ -97,7 +112,10 @@ internal fun NavShell(
     val active = workspace.activeShell
     val deletions = rememberDocumentDeletion(session, listOf(workspace.primary, workspace.secondary), deletionNotices)
     val threadActions = rememberChatThreadActions(session.repository)
+    val sharedHandoff = remember(session) { ChatHandoff() }
     val modelRevision = remember(session.models) { mutableIntStateOf(0) }
+    var workspaceBranchTreeChatId by remember(session) { mutableStateOf<String?>(null) }
+    val workspaceScope = rememberCoroutineScope()
     val allSpaces by remember(session.personaService) {
         session.personaService.observeAll()
     }.collectAsState(emptyList())
@@ -110,6 +128,7 @@ internal fun NavShell(
                 onDelete = deletions.coordinator::request,
                 onRename = threadActions::requestRename,
                 onSnooze = threadActions::requestSnooze,
+                onShowBranches = { id -> workspaceBranchTreeChatId = id },
                 turns = session.models?.turns,
                 spaces = allSpaces,
             )
@@ -132,6 +151,59 @@ internal fun NavShell(
             knowledgePreparation = knowledgePreparation,
             deletionServices = deletions,
             threadActionsState = threadActions,
+            workspace = workspace,
+            sharedHandoff = sharedHandoff,
+            onShowBranchesGlobal = { id -> workspaceBranchTreeChatId = id },
+        )
+    }
+    workspaceBranchTreeChatId?.let { focusId ->
+        BranchTreeOverlay(
+            repository = session.repository,
+            focusChatId = focusId,
+            onSelect = { doc -> active.open(doc) },
+            onDismiss = { workspaceBranchTreeChatId = null },
+        )
+    }
+}
+
+@Composable
+private fun BranchTreeOverlay(
+    repository: app.skein.core.model.VaultRepository,
+    focusChatId: String,
+    onSelect: (app.skein.core.model.Document) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val focusDoc by produceState<app.skein.core.model.Document?>(null, repository, focusChatId) {
+        val doc = repository.getDocument(focusChatId)
+        if (doc == null) {
+            onDismiss()
+        } else {
+            value = doc
+        }
+    }
+    val loadedFocus = focusDoc ?: return
+    val spaceChats by remember(repository, loadedFocus.personaId) {
+        repository.observeTimeline(
+            TimelineFilter(personaId = loadedFocus.personaId, kinds = setOf(DocumentKind.CHAT)),
+            limit = 300,
+        )
+    }.collectAsState(emptyList())
+    val nodes =
+        remember(spaceChats, loadedFocus) {
+            val combined =
+                if (spaceChats.any { it.id == loadedFocus.id }) spaceChats else spaceChats + loadedFocus
+            buildConversationTree(combined, loadedFocus.id)
+        }
+    if (nodes.isNotEmpty()) {
+        ChatBranchTreeDialog(
+            nodes = nodes,
+            onSelectChat = { chosenId ->
+                scope.launch {
+                    repository.getDocument(chosenId)?.let(onSelect)
+                }
+            },
+            onDismiss = onDismiss,
         )
     }
 }
@@ -154,13 +226,173 @@ internal fun NavShell(
     modelRevision: MutableIntState = remember(session.models) { mutableIntStateOf(0) },
     deletionServices: DocumentDeletionServices? = null,
     threadActionsState: ChatThreadActionsState? = null,
+    workspace: SkeinWorkspaceState? = null,
+    sharedHandoff: ChatHandoff? = null,
+    onShowBranchesGlobal: ((String) -> Unit)? = null,
 ) {
     val deletions =
         deletionServices ?: rememberDocumentDeletion(session, listOf(shell), remember { DocumentDeleteNotices() })
     val threadActions = threadActionsState ?: rememberChatThreadActions(session.repository)
     val personas = session.personaService
+    val handoff = sharedHandoff ?: remember(session, shell) { ChatHandoff() }
+    val allSpaces by remember(personas) { personas.observeAll() }.collectAsState(emptyList())
+    val defaultSpaceId by produceState<String?>(null, personas) { value = personas.default().id }
+    val activeSpaceId = shell.nav.space?.value ?: defaultSpaceId
+    val models = session.models
+    val commandScope = rememberCoroutineScope()
+    var localBranchTreeChatId by remember(session, shell) { mutableStateOf<String?>(null) }
+    var compareOpen by remember(session, shell) { mutableStateOf(false) }
+    val openBranchTree: (String) -> Unit = onShowBranchesGlobal ?: { id -> localBranchTreeChatId = id }
+    val activeChatId =
+        if (shell.nav.topLevel == Destination.CHAT) {
+            shell.nav
+                .stack(Destination.CHAT)
+                .lastOrNull { key ->
+                    key is ChatKey || (key is TransientKey && key.kind == TransientKind.CHAT)
+                }?.let { key ->
+                    when (key) {
+                        is ChatKey -> key.chatId.value
+                        is TransientKey -> shell.nav.rawIdOf(key)
+                        else -> null
+                    }
+                }
+        } else {
+            null
+        }
+    val peerNoteId = workspace?.activeNoteIdInOtherPane(workspace.paneOf(shell))
+    val activeChatDoc by produceState<app.skein.core.model.Document?>(null, session.repository, activeChatId) {
+        value = activeChatId?.let { session.repository.getDocument(it) }
+    }
+    val activePeerNote by produceState<Pair<String, String>?>(
+        null,
+        session.repository,
+        peerNoteId,
+        activeChatDoc,
+        defaultSpaceId,
+    ) {
+        val chatSpace = activeChatDoc?.personaId ?: activeSpaceId
+        value =
+            peerNoteId?.let { id ->
+                session.repository
+                    .getDocument(id)
+                    ?.takeIf { doc -> belongsToSpace(doc.personaId, chatSpace, defaultSpaceId) }
+                    ?.let { doc -> doc.id to doc.title.ifBlank { "Untitled" } }
+            }
+    }
+    val onOpenNoteBeside: ((String) -> Unit)? =
+        workspace?.let { ws ->
+            { docId -> ws.openBeside(ws.paneOf(shell), docId, ObjectKind.NOTE) }
+        }
+    val compactingChats = remember(session) { mutableSetOf<String>() }
+    val compactChat: (String) -> Unit = { chatId ->
+        if (compactingChats.add(chatId)) {
+            commandScope.launch {
+                try {
+                    runCatching { ChatCompaction.compactThread(session.repository, chatId, models?.sendPipeline) }
+                        .getOrNull()
+                        ?.let { compacted -> shell.open(compacted) }
+                } finally {
+                    compactingChats.remove(chatId)
+                }
+            }
+        }
+    }
+    val inlineAiRunner =
+        remember(models, defaultSpaceId) {
+            val pipeline = models?.sendPipeline ?: return@remember null
+            InlineAiRunner { action, noteTitle, selectedText, _, docSpaceId ->
+                val ownerId = "inline-ai-${UUID.randomUUID()}"
+                try {
+                    val prompt = "Note title: $noteTitle\n\nSelected text:\n$selectedText"
+                    val buf = StringBuilder()
+                    pipeline
+                        .runEphemeral(
+                            priorHistory = emptyList(),
+                            text = prompt,
+                            spaceId = docSpaceId ?: defaultSpaceId,
+                            answerScope = AnswerScope.GENERAL,
+                            systemInstructionOverride = action.instruction,
+                            ownerId = ownerId,
+                        ).collect { seg ->
+                            if (seg is Segment.Text) buf.append(seg.text)
+                        }
+                    Result.success(buf.toString().trim())
+                } catch (cancelled: CancellationException) {
+                    withContext(NonCancellable) { runCatching { pipeline.cancelEphemeral(ownerId) } }
+                    throw cancelled
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+    val latestOnAskInChat by rememberUpdatedState<
+        (
+            String,
+            String,
+            String?,
+        ) -> Unit,
+    > { noteTitle, snippet, noteSpaceId ->
+        val draft = "Regarding [[$noteTitle]]:\n\n> ${snippet.trim().take(600)}\n\n"
+        commandScope.launch {
+            val peerShell =
+                workspace?.let { ws ->
+                    if (ws.splitRequested) {
+                        val thisPane = ws.paneOf(shell)
+                        if (thisPane == app.skein.feature.shell.host.WorkspacePane.PRIMARY) {
+                            ws.secondary
+                        } else {
+                            ws.primary
+                        }
+                    } else {
+                        null
+                    }
+                }
+            val peerChatId =
+                peerShell
+                    ?.takeIf { it.nav.topLevel == Destination.CHAT }
+                    ?.nav
+                    ?.stack(Destination.CHAT)
+                    ?.lastOrNull { key -> key is ChatKey || (key is TransientKey && key.kind == TransientKind.CHAT) }
+                    ?.let { key ->
+                        when (key) {
+                            is ChatKey -> key.chatId.value
+                            is TransientKey -> peerShell.nav.rawIdOf(key)
+                            else -> null
+                        }
+                    }
+            val peerChatDoc = peerChatId?.let { session.repository.getDocument(it) }
+            val currentChatDoc = activeChatId?.let { session.repository.getDocument(it) }
+            when {
+                peerChatId != null &&
+                    peerShell != null &&
+                    workspace != null &&
+                    peerChatDoc != null &&
+                    belongsToSpace(noteSpaceId, peerChatDoc.personaId, defaultSpaceId) -> {
+                    handoff.putDraft(peerChatId, draft)
+                    workspace.activate(workspace.paneOf(peerShell))
+                }
+                activeChatId != null &&
+                    currentChatDoc != null &&
+                    belongsToSpace(noteSpaceId, currentChatDoc.personaId, defaultSpaceId) -> {
+                    handoff.putDraft(activeChatId, draft)
+                }
+                else -> {
+                    val targetSpace =
+                        noteSpaceId
+                            ?.takeIf { it != defaultSpaceId }
+                            ?.let { SkeinId.parse(it) }
+                    val draftId = SkeinId.random()
+                    handoff.putDraft(draftId.value, draft)
+                    shell.navigate { state ->
+                        val spaced = if (state.space != targetSpace) switchSpace(state, targetSpace) else state
+                        goTo(spaced, NewChatKey(draftId))
+                    }
+                }
+            }
+        }
+    }
     val knowledge =
-        remember(session, knowledgePreparation, deletions) {
+        remember(session, knowledgePreparation, deletions, inlineAiRunner) {
             KnowledgeEntryDeps(
                 session.repository,
                 session.indexStore,
@@ -168,11 +400,10 @@ internal fun NavShell(
                 preparation = knowledgePreparation,
                 onDelete = deletions.coordinator::request,
                 noteDeletions = deletions.notes,
+                inlineAiRunner = inlineAiRunner,
+                onAskInChat = { title, snippet, space -> latestOnAskInChat(title, snippet, space) },
             )
         }
-    val handoff = remember(session, shell) { ChatHandoff() }
-    val allSpaces by remember(personas) { personas.observeAll() }.collectAsState(emptyList())
-    val defaultSpaceId by produceState<String?>(null, personas) { value = personas.default().id }
     val history =
         rememberChatHistory(
             session.repository,
@@ -180,10 +411,10 @@ internal fun NavShell(
             onDelete = deletions.coordinator::request,
             onRename = threadActions::requestRename,
             onSnooze = threadActions::requestSnooze,
+            onShowBranches = openBranchTree,
             turns = session.models?.turns,
             spaces = allSpaces,
         )
-    val models = session.models
     val modelVersion = modelRevision.intValue
     // App-owned imports and unlock adoption can finish while Chat remains visible.
     val hasModel by produceState(false, models, modelVersion, shell.nav.topLevel) {
@@ -230,6 +461,11 @@ internal fun NavShell(
             onRenameChat = threadActions::requestRename,
             onSnoozeChat = threadActions::requestSnooze,
             tempChat = models?.tempChat,
+            activePeerNote = activePeerNote,
+            onOpenNoteBeside = onOpenNoteBeside,
+            onShowBranches = openBranchTree,
+            onCompactChat = compactChat,
+            enableInteractionModes = true,
         )
     val folderImport = rememberFolderImportControls(personas)
     val settings =
@@ -240,24 +476,6 @@ internal fun NavShell(
                 folderImport,
             )
         }
-    val commandScope = rememberCoroutineScope()
-    val activeChatId =
-        if (shell.nav.topLevel == Destination.CHAT) {
-            shell.nav
-                .stack(Destination.CHAT)
-                .lastOrNull { key ->
-                    key is ChatKey || (key is TransientKey && key.kind == TransientKind.CHAT)
-                }?.let { key ->
-                    when (key) {
-                        is ChatKey -> key.chatId.value
-                        is TransientKey -> shell.nav.rawIdOf(key)
-                        else -> null
-                    }
-                }
-        } else {
-            null
-        }
-    val activeSpaceId = shell.nav.space?.value ?: defaultSpaceId
     val skillNotes by remember(session.repository, activeSpaceId) {
         session.repository.observeTimeline(
             TimelineFilter(personaId = activeSpaceId, kinds = setOf(DocumentKind.NOTE)),
@@ -269,7 +487,7 @@ internal fun NavShell(
             LocalSkills.parseAll(skillNotes.filter { it.personaId == activeSpaceId })
         }
     val commands =
-        remember(shell, session.repository, activeChatId, localSkills, handoff, threadActions) {
+        remember(shell, session.repository, activeChatId, localSkills, handoff, threadActions, models) {
             buildList {
                 add(
                     SkeinCommand(
@@ -302,6 +520,72 @@ internal fun NavShell(
                     ),
                 )
                 if (activeChatId != null) {
+                    add(
+                        SkeinCommand(
+                            id = "plan-mode",
+                            slash = "/plan",
+                            title = "Plan mode",
+                            description = "Ask clarifying questions and emit a plan card before editing",
+                            icon = SkeinIcons.Check,
+                            onRun = {
+                                commandScope.launch {
+                                    runCatching {
+                                        val doc = session.repository.getDocument(activeChatId) ?: return@launch
+                                        val next =
+                                            if (ChatThreadMetadata.interactionMode(doc) == ChatInteractionMode.PLAN) {
+                                                ChatInteractionMode.CHAT
+                                            } else {
+                                                ChatInteractionMode.PLAN
+                                            }
+                                        ChatThreadMetadata.setInteractionMode(session.repository, activeChatId, next)
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "agent-mode",
+                            slash = "/agent",
+                            title = "Vault agent mode",
+                            description = "Multi-step read-only vault search with note-edit diff review",
+                            icon = SkeinIcons.AiOutput,
+                            onRun = {
+                                commandScope.launch {
+                                    runCatching {
+                                        val doc = session.repository.getDocument(activeChatId) ?: return@launch
+                                        val next =
+                                            if (ChatThreadMetadata.interactionMode(doc) == ChatInteractionMode.AGENT) {
+                                                ChatInteractionMode.CHAT
+                                            } else {
+                                                ChatInteractionMode.AGENT
+                                            }
+                                        ChatThreadMetadata.setInteractionMode(session.repository, activeChatId, next)
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "compact-chat",
+                            slash = "/compact",
+                            title = "Compact thread",
+                            description = "Summarize earlier turns into a clean linked branch",
+                            icon = SkeinIcons.Context,
+                            onRun = { compactChat(activeChatId) },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "branch-tree",
+                            slash = "/branches",
+                            title = "Branch tree",
+                            description = "View and jump between forked, compacted, and side threads",
+                            icon = SkeinIcons.Graph,
+                            onRun = { openBranchTree(activeChatId) },
+                        ),
+                    )
                     add(
                         SkeinCommand(
                             id = "side-chat",
@@ -422,6 +706,18 @@ internal fun NavShell(
                         ),
                     )
                 }
+                if (models?.sendPipeline != null) {
+                    add(
+                        SkeinCommand(
+                            id = "compare-models",
+                            slash = "/compare",
+                            title = "Compare models",
+                            description = "Run one prompt side by side across two models or settings",
+                            icon = SkeinIcons.Split,
+                            onRun = { compareOpen = true },
+                        ),
+                    )
+                }
                 add(
                     SkeinCommand(
                         id = "create-skill",
@@ -534,6 +830,28 @@ internal fun NavShell(
         overlay = {
             DocumentDeleteUi(deletions.coordinator)
             ChatThreadActionsUi(threadActions)
+            localBranchTreeChatId?.let { focusId ->
+                BranchTreeOverlay(
+                    repository = session.repository,
+                    focusChatId = focusId,
+                    onSelect = { doc -> shell.open(doc) },
+                    onDismiss = { localBranchTreeChatId = null },
+                )
+            }
+            if (compareOpen) {
+                val pipeline = models?.sendPipeline
+                if (pipeline != null) {
+                    CompareModelsDialog(
+                        vaultRepository = session.repository,
+                        sendPipeline = pipeline,
+                        availableModels = composerModels,
+                        spaceId = activeSpaceId,
+                        onKeepResult = { created -> shell.open(created) },
+                        onDismiss = { compareOpen = false },
+                        cleanupScope = commandScope,
+                    )
+                }
+            }
         },
         detailPlaceholder = { destination ->
             when (destination) {

@@ -150,8 +150,13 @@ public object ChatBranching {
         val meta =
             buildMap {
                 put(ChatKnowledge.KEY, JsonPrimitive(ChatKnowledge.enabled(source)))
+                put(ChatThreadMetadata.FORKED_FROM_CHAT_ID_KEY, JsonPrimitive(source.id))
                 ChatThreadMetadata.modelId(source)?.let {
                     put(ChatThreadMetadata.MODEL_ID_KEY, JsonPrimitive(it))
+                }
+                val mode = ChatThreadMetadata.interactionMode(source)
+                if (mode != ChatInteractionMode.CHAT) {
+                    put(ChatThreadMetadata.INTERACTION_MODE_KEY, JsonPrimitive(mode.wire))
                 }
             }
         return repository.createDocument(
