@@ -37,7 +37,9 @@ import app.skein.core.model.Document
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.NewDocument
 import app.skein.core.model.PersonaId
+import app.skein.core.model.TimelineFilter
 import app.skein.core.model.VaultRepository
+import kotlinx.coroutines.flow.first
 
 public const val NOTE_DIFF_CARD_TEST_TAG: String = "app.skein.feature.chat.NoteEditDiffCard"
 public const val NOTE_DIFF_APPROVE_TEST_TAG: String = "app.skein.feature.chat.NoteEditApprove"
@@ -64,10 +66,45 @@ public data class ProposedNoteEdit(
 
 public enum class NoteEditDecision {
     PENDING,
+    SAVING,
     APPROVED,
     REJECTED,
+    CONFLICT,
     FAILED,
 }
+
+/** Raised when the target note changed between rendering the diff and tapping Approve. */
+public class NoteEditConflictException(
+    message: String,
+) : IllegalStateException(message)
+
+/** Session-lived decision state for one proposed note edit card so LazyColumn recycling preserves it. */
+public data class NoteEditCardState(
+    val decision: NoteEditDecision = NoteEditDecision.PENDING,
+    val writtenDocId: DocId? = null,
+)
+
+/** Finds a note by trimmed title strictly within [spaceId] (never crossing Spaces). */
+public suspend fun findNoteInSpace(
+    repository: VaultRepository,
+    spaceId: PersonaId?,
+    rawTitle: String,
+): Document? {
+    val normalizedTitle = normalizeProposedNoteTitle(rawTitle)
+    val notes =
+        repository
+            .observeTimeline(
+                TimelineFilter(personaId = spaceId, kinds = setOf(DocumentKind.NOTE)),
+                limit = SPACE_NOTE_LOOKUP_LIMIT,
+            ).first()
+    return notes.firstOrNull {
+        it.kind == DocumentKind.NOTE &&
+            it.personaId == spaceId &&
+            it.title.trim() == normalizedTitle
+    }
+}
+
+internal fun normalizeProposedNoteTitle(rawTitle: String): String = rawTitle.trim().ifEmpty { "Untitled note" }
 
 /**
  * Pure line-level LCS unified diff between [original] and [proposed].
@@ -107,7 +144,7 @@ public fun computeUnifiedDiff(
     val newMid = newLines.subList(prefix, newLines.size - suffix)
     val m = oldMid.size
     val n = newMid.size
-    if (m * n > MAX_LCS_CELLS) {
+    if (m.toLong() * n.toLong() > MAX_LCS_CELLS) {
         oldMid.forEachIndexed { i, line -> result += DiffLine(DiffLineKind.REMOVED, line, prefix + i + 1, null) }
         newMid.forEachIndexed { j, line -> result += DiffLine(DiffLineKind.ADDED, line, null, prefix + j + 1) }
     } else {
@@ -161,17 +198,39 @@ public fun computeUnifiedDiff(
 
 /**
  * Applies an explicitly user-approved [ProposedNoteEdit] atomically to [repository]:
- * updates the matching note via [VaultRepository.replaceBody], or creates a new note
- * in [spaceId] if no note with that title exists yet. Never called without user approval.
+ * updates the matching note in [spaceId] via [VaultRepository.replaceBody], or creates
+ * a new note in [spaceId] if no note with that title exists in [spaceId] yet.
+ *
+ * When [checkBaseline] is true, verifies inside the vault transaction that the target note
+ * still matches [expectedDocId] and [expectedOriginalBody] so concurrent edits are never
+ * silently clobbered. Never called without user approval.
  */
 public suspend fun applyProposedNoteEdit(
     repository: VaultRepository,
     spaceId: PersonaId?,
     proposal: ProposedNoteEdit,
+    expectedDocId: DocId? = null,
+    expectedOriginalBody: String? = null,
+    checkBaseline: Boolean = false,
 ): Document {
+    val normalizedTitle = normalizeProposedNoteTitle(proposal.noteTitle)
     var written: Document? = null
     repository.transaction {
-        val existing = repository.findByTitle(proposal.noteTitle)
+        val existing = findNoteInSpace(repository, spaceId, normalizedTitle)
+        if (checkBaseline) {
+            if (expectedDocId == null) {
+                if (existing != null) {
+                    throw NoteEditConflictException("A note with this title was created since the diff loaded.")
+                }
+            } else {
+                if (existing == null ||
+                    existing.id != expectedDocId ||
+                    existing.bodyMd.orEmpty() != expectedOriginalBody.orEmpty()
+                ) {
+                    throw NoteEditConflictException("This note changed since the diff loaded.")
+                }
+            }
+        }
         written =
             if (existing != null && existing.kind == DocumentKind.NOTE) {
                 repository.replaceBody(existing.id, proposal.proposedBody)
@@ -179,7 +238,7 @@ public suspend fun applyProposedNoteEdit(
                 repository.createDocument(
                     NewDocument(
                         kind = DocumentKind.NOTE,
-                        title = proposal.noteTitle.trim().ifEmpty { "Untitled note" },
+                        title = normalizedTitle,
                         bodyMd = proposal.proposedBody,
                         personaId = spaceId,
                     ),
@@ -203,6 +262,7 @@ public fun NoteEditDiffCard(
     modifier: Modifier = Modifier,
     onOpenNote: ((DocId) -> Unit)? = null,
     writtenDocId: DocId? = null,
+    isLoading: Boolean = false,
 ) {
     val diff =
         remember(
@@ -246,9 +306,14 @@ public fun NoteEditDiffCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val originLabel = if (originalBody == null) "New note" else "Update note"
+                val originLabel =
+                    when {
+                        isLoading -> "Checking note…"
+                        originalBody == null -> "New note"
+                        else -> "Update note"
+                    }
                 Text(
-                    text = "$originLabel · +$addedCount / -$removedCount",
+                    text = if (isLoading) originLabel else "$originLabel · +$addedCount / -$removedCount",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -313,20 +378,33 @@ public fun NoteEditDiffCard(
                     .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space8),
         ) {
             when (decision) {
-                NoteEditDecision.PENDING, NoteEditDecision.FAILED -> {
+                NoteEditDecision.PENDING,
+                NoteEditDecision.SAVING,
+                NoteEditDecision.CONFLICT,
+                NoteEditDecision.FAILED,
+                -> {
+                    val busy = isLoading || decision == NoteEditDecision.SAVING
                     SkeinButton(
                         onClick = onApprove,
+                        enabled = !busy,
                         modifier = Modifier.testTag(NOTE_DIFF_APPROVE_TEST_TAG),
                     ) {
-                        Text("Approve & save")
+                        Text(if (decision == NoteEditDecision.SAVING) "Saving…" else "Approve & save")
                     }
                     SkeinOutlinedButton(
                         onClick = onReject,
+                        enabled = decision != NoteEditDecision.SAVING,
                         modifier = Modifier.testTag(NOTE_DIFF_REJECT_TEST_TAG),
                     ) {
                         Text("Reject")
                     }
-                    if (decision == NoteEditDecision.FAILED) {
+                    if (decision == NoteEditDecision.CONFLICT) {
+                        Text(
+                            text = "Note changed — diff refreshed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error,
+                        )
+                    } else if (decision == NoteEditDecision.FAILED) {
                         Text(
                             text = "Couldn't save",
                             style = MaterialTheme.typography.labelSmall,
@@ -359,5 +437,6 @@ public fun NoteEditDiffCard(
     }
 }
 
-private const val MAX_LCS_CELLS = 40_000
+private const val MAX_LCS_CELLS = 40_000L
 private const val MAX_PREVIEW_LINES = 40
+private const val SPACE_NOTE_LOOKUP_LIMIT = 500

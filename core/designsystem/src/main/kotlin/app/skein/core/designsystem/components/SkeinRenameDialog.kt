@@ -3,7 +3,6 @@ package app.skein.core.designsystem.components
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,7 +61,7 @@ fun SkeinRenameDialog(
         tonalElevation = SkeinDialogDefaults.tonalElevation,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
+            SkeinSecureOutlinedTextField(
                 value = field,
                 // Caps at maxLength (§10.11 doesn't name a copy for this — a
                 // silent truncation is enough; a caller wanting a

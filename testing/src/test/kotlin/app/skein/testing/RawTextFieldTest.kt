@@ -58,6 +58,7 @@ class RawTextFieldTest {
     private val modulesToScan =
         listOf(
             "app",
+            "core/designsystem",
             "feature/shell",
             "feature/timeline",
             "feature/chat",
@@ -82,6 +83,7 @@ class RawTextFieldTest {
      */
     private val allowlistedFiles =
         setOf(
+            "core/designsystem/src/main/kotlin/app/skein/core/designsystem/components/SkeinSecureInput.kt",
             "feature/shell/src/main/kotlin/app/skein/feature/shell/input/SecureTextField.kt",
             "feature/shell/src/main/kotlin/app/skein/feature/shell/input/SecureBasicTextField.kt",
         )

@@ -35,7 +35,8 @@ public object ChatBranching {
                     all
                 } else {
                     val idx = all.indexOfFirst { it.id == inclusiveMessageId }
-                    if (idx < 0) all else all.take(idx + 1)
+                    require(idx >= 0) { "Message not found in chat" }
+                    all.take(idx + 1)
                 }
             val newDoc = createBranchedDocument(repository, source, suffix = " (branch)")
             for (msg in cutoff) {
@@ -127,15 +128,17 @@ public object ChatBranching {
         return requireNotNull(created)
     }
 
-    /** Deletes an unused side chat (0 messages) when closed, matching T3 Code's side-chat lifecycle. */
+    /** Deletes an unused side chat (0 messages) atomically when closed, matching T3 Code's side-chat lifecycle. */
     public suspend fun deleteIfUnusedSideChat(
         repository: VaultRepository,
         sideChatId: DocId,
     ) {
-        val doc = repository.getDocument(sideChatId) ?: return
-        if (ChatThreadMetadata.parentChatId(doc) == null) return
-        if (repository.listMessages(sideChatId).isEmpty()) {
-            repository.deleteDocument(sideChatId)
+        repository.transaction {
+            val doc = repository.getDocument(sideChatId) ?: return@transaction
+            if (ChatThreadMetadata.parentChatId(doc) == null) return@transaction
+            if (repository.listMessages(sideChatId).isEmpty()) {
+                repository.deleteDocument(sideChatId)
+            }
         }
     }
 

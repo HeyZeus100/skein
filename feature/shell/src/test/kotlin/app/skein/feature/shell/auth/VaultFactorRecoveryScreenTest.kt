@@ -175,6 +175,101 @@ class VaultFactorRecoveryScreenTest {
         assertNull(manager.authorizationToken.value)
         assertTrue(tokens.isEmpty())
     }
+
+    @Test
+    fun `repair button triggers recoverAndRewrap with surviving factor and unlocks`() {
+        var rewrappedWith: VaultKeyProvider.Factor? = null
+        val provider =
+            object : VaultKeyProvider {
+                private var keyLive = false
+
+                override suspend fun setup(
+                    activity: FragmentActivity,
+                    prompt: BiometricPrompt.PromptInfo,
+                ): SetupResult = error("No setup")
+
+                override suspend fun setup(
+                    activity: FragmentActivity,
+                    prompt: BiometricPrompt.PromptInfo,
+                    existingMaster: ByteArray,
+                ): SetupResult = error("No import")
+
+                override fun isInitialised(): Boolean = true
+
+                override suspend fun unlock(
+                    activity: FragmentActivity,
+                    prompt: BiometricPrompt.PromptInfo,
+                    factor: VaultKeyProvider.Factor,
+                ): UnlockResult = UnlockResult.KeyPermanentlyInvalidated(biometric)
+
+                override fun currentKey(): ByteArray? = if (keyLive) ByteArray(32) else null
+
+                override fun lock() {
+                    keyLive = false
+                }
+
+                override suspend fun rewrapAfterInvalidation(
+                    activity: FragmentActivity,
+                    prompt: BiometricPrompt.PromptInfo,
+                    survivingFactor: VaultKeyProvider.Factor,
+                ): RewrapResult {
+                    rewrappedWith = survivingFactor
+                    keyLive = true
+                    return RewrapResult.Success(newKeyVersion = 2)
+                }
+            }
+        val manager = UnlockManager(provider)
+        runBlocking { manager.unlock(composeRule.activity, prompt, biometric) }
+        composeRule.setContent {
+            MaterialTheme {
+                VaultFactorRecoveryScreen(
+                    unlockManager = manager,
+                    onUnlocked = { tokens += it },
+                    isDeviceLocked = { false },
+                    allowRewrap = true,
+                    onResetRequested = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ShellTestTags.VAULT_RECOVERY_REPAIR_BUTTON).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(credential, rewrappedWith)
+        assertEquals(1, tokens.size)
+        assertTrue(manager.state.value is UnlockState.Unlocked)
+    }
+
+    @Test
+    fun `unrecoverable state offers guarded reset escape when host supplies onResetRequested`() {
+        var resetClicked = false
+        val manager =
+            manager { factor ->
+                if (factor == biometric) {
+                    UnlockResult.KeyPermanentlyInvalidated(biometric)
+                } else {
+                    UnlockResult.KeyPermanentlyInvalidated(credential)
+                }
+            }
+        runBlocking { manager.unlock(composeRule.activity, prompt, biometric) }
+        composeRule.setContent {
+            MaterialTheme {
+                VaultFactorRecoveryScreen(
+                    unlockManager = manager,
+                    onUnlocked = { tokens += it },
+                    isDeviceLocked = { false },
+                    allowRewrap = true,
+                    onResetRequested = { resetClicked = true },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ShellTestTags.BIOMETRIC_UNLOCK_RETRY_BUTTON).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(ShellTestTags.BIOMETRIC_UNLOCK_RESET_BUTTON).assertIsDisplayed().performClick()
+        assertTrue(resetClicked)
+    }
 }
 
 private class RecoveryProvider(

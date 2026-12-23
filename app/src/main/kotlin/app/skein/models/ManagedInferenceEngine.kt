@@ -96,7 +96,16 @@ public class ManagedInferenceEngine(
         }
     }
 
-    override suspend fun load(model: Model): Result<Unit> = loadGate.withLock { loadLocked(model) }
+    override suspend fun load(model: Model): Result<Unit> =
+        loadGate.withLock {
+            synchronized(lifecycle) {
+                if (closed) return@withLock Result.failure(InferenceException.SessionLocked())
+                if (_status.value.state == EngineState.READY && preparedModel == model) {
+                    return@withLock Result.success(Unit)
+                }
+            }
+            loadLocked(model)
+        }
 
     private suspend fun loadLocked(model: Model): Result<Unit> {
         synchronized(lifecycle) {

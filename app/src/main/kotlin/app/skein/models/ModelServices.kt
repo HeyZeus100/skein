@@ -61,6 +61,7 @@ import app.skein.core.vault.models.ModelRegistryImpl
 import app.skein.core.verify.ModelFileRole
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.SendPipeline
+import app.skein.feature.chat.TemporaryChatController
 import app.skein.feature.chat.TurnModelSelection
 import app.skein.feature.chat.drafts.SessionDraftStore
 import kotlinx.coroutines.CoroutineScope
@@ -113,6 +114,7 @@ public class ModelServices(
     /** Runs [ModelManager.adoptOrphans] off the unlock path; cancelled on lock. */
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     public val turns: ChatTurnController? = null,
+    public val tempChat: TemporaryChatController? = null,
     public val drafts: SessionDraftStore? = null,
     private val markLockEpoch: (Long) -> Unit = {},
     private val clearEngineState: () -> Unit = {},
@@ -234,6 +236,8 @@ public class ModelServices(
         revokeImports()
         clearEngineState()
         turns?.onLockingHigh(epoch, budgetMillis)
+        // skein-4v3c: temporary chat clears synchronously on lock and never flushes to disk.
+        tempChat?.close()
     }
 
     /** Both LOW writers share the manager's remaining deadline, ahead of repository quiescence. */
@@ -253,6 +257,7 @@ public class ModelServices(
         revokeImports()
         clearEngineState()
         turns?.close()
+        tempChat?.close()
         drafts?.close()
         sendPipeline.clearSessionState()
         markLockEpoch(0L)
@@ -384,6 +389,7 @@ public class ModelServices(
                 )
 
             val drafts = SessionDraftStore(vaultRepository, epoch, unlockedEpoch, lockingEpoch, scope)
+            val tempChat = TemporaryChatController(sendPipeline, scope)
             val turns =
                 ChatTurnController(
                     repository = vaultRepository,
@@ -421,6 +427,7 @@ public class ModelServices(
                 pushOnSessionLocked = llamaCppEngine::onSessionLocked,
                 scope = scope,
                 turns = turns,
+                tempChat = tempChat,
                 drafts = drafts,
                 markLockEpoch = lockEpoch::set,
                 clearEngineState = managed::closeSession,

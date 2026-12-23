@@ -302,7 +302,7 @@ private fun MenuItem(
  * press, so it never also clicks. Keyed on `Unit`: [action] must only touch
  * remembered state (it is captured once), as the row's `openMenu` does.
  */
-private val COMPACT_ROW_ONE_LINE = 44.dp
+private val COMPACT_ROW_ONE_LINE = SkeinSize.touchTarget
 private val COMPACT_ROW_TWO_LINE = 56.dp
 
 private fun Modifier.onSecondaryClick(action: () -> Unit): Modifier =

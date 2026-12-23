@@ -150,6 +150,11 @@ class VaultServices(
                     seed = ::seedFirstPersona,
                 )
             wireLockPolicy(app, unlockManager, scope)
+            // skein-2lpf: never idle-lock mid-generation; background ingest is deliberately excluded.
+            unlockManager.addIdleLockInhibitor {
+                val models = bootstrap.session.value?.models
+                models?.turns?.hasActiveTurn() == true || models?.tempChat?.hasActiveTurn() == true
+            }
             val ingest = wireIngest(app, unlockManager, bootstrap, scope)
             val exportStages = wireExportStages(app, unlockManager, bootstrap, scope)
             wireModelNotifications(app, bootstrap, scope)

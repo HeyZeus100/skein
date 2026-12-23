@@ -4,6 +4,7 @@ import app.skein.core.model.AnswerPolicy
 import app.skein.core.model.AnswerScope
 import app.skein.core.model.AssembledPrompt
 import app.skein.core.model.ChatMessage
+import app.skein.core.model.DocumentKind
 import app.skein.core.model.Message
 import app.skein.core.model.Persona
 import app.skein.core.model.Prompt
@@ -38,7 +39,11 @@ public class PromptAssemblerImpl : PromptAssembler {
 
         val survivors =
             trimRetrievedToBudget(
-                if (answerScope == AnswerScope.KNOWLEDGE) retrieved else emptyList(),
+                if (answerScope == AnswerScope.KNOWLEDGE) {
+                    retrieved
+                } else {
+                    retrieved.filter { it.sourceKind == DocumentKind.CHAT }
+                },
                 budget.maxRetrievedTokens,
                 countTokens,
             )

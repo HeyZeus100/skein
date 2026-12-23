@@ -77,16 +77,15 @@ Keep citations to the source notes inline."""
         val yamlName = yamlFields["name"]?.trim()
         val yamlDesc = yamlFields["description"]?.trim()
 
+        val hasTypedSkill = jsonType in SKILL_TYPES || yamlType in SKILL_TYPES
+        val hasExplicitSlash = !jsonSlash.isNullOrBlank() || !yamlSlash.isNullOrBlank()
         val declaredSkill =
             jsonSkillFlag ||
                 yamlSkillFlag ||
-                jsonType in SKILL_TYPES ||
-                yamlType in SKILL_TYPES ||
-                !jsonSlash.isNullOrBlank() ||
-                !yamlSlash.isNullOrBlank()
+                (hasTypedSkill && hasExplicitSlash)
         if (!declaredSkill) return null
 
-        val prompt = strippedBody.trim()
+        val prompt = strippedBody.trim().take(MAX_PROMPT_CHARS)
         if (prompt.isEmpty()) return null
 
         val title =
@@ -95,6 +94,7 @@ Keep citations to the source notes inline."""
                 ?: return null
         val rawSlash = yamlSlash?.takeIf { it.isNotBlank() } ?: jsonSlash?.takeIf { it.isNotBlank() }
         val slash = normalizeSlash(rawSlash ?: title) ?: return null
+        if (slash in RESERVED_SLASHES) return null
         val description =
             listOfNotNull(yamlDesc, jsonDesc)
                 .firstOrNull { it.isNotBlank() }
@@ -163,7 +163,30 @@ Keep citations to the source notes inline."""
     }
 
     private val SKILL_TYPES = setOf("skill", "workflow")
+    private val RESERVED_SLASHES =
+        setOf(
+            "/new",
+            "/temp",
+            "/note",
+            "/side",
+            "/fork",
+            "/find",
+            "/knowledge",
+            "/rename",
+            "/snooze",
+            "/pin",
+            "/archive",
+            "/create-skill",
+            "/models",
+            "/notes",
+            "/graph",
+            "/import",
+            "/settings",
+            "/mac",
+            "/extra-work",
+        )
     private val NON_SLUG = Regex("""[^a-z0-9_-]+""")
     private const val MAX_SLASH_CHARS = 36
     private const val MAX_DESCRIPTION_CHARS = 90
+    private const val MAX_PROMPT_CHARS = 8_000
 }

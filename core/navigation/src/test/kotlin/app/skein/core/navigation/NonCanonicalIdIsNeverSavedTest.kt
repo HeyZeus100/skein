@@ -118,4 +118,17 @@ class NonCanonicalIdIsNeverSavedTest {
             nav.goTo(SkeinNavigationState.initial(), orphan).stack(Destination.KNOWLEDGE),
         ).containsExactly(KnowledgeHomeKey)
     }
+
+    @Test
+    fun `temporary chat opens as a transient detail entry that is never saved and clears on lock`() {
+        val state = nav.openTempChat(SkeinNavigationState.initial())
+        assertThat(state.topLevel).isEqualTo(Destination.CHAT)
+        val top = state.currentStack.last() as TransientKey
+        assertThat(top.kind).isEqualTo(TransientKind.TEMP_CHAT)
+        assertNoTrace(state, "temp-chat")
+        val restored = SkeinNavCodec.decode(SkeinNavCodec.encode(state))
+        assertThat(restored.stack(Destination.CHAT)).containsExactly(ChatHomeKey)
+        val locked = nav.dropTransient(state)
+        assertThat(locked.stack(Destination.CHAT)).containsExactly(ChatHomeKey)
+    }
 }

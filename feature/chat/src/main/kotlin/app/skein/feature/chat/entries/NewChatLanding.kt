@@ -69,6 +69,7 @@ import app.skein.feature.chat.HingeSafeChatControls
 import app.skein.feature.chat.drafts.rememberDraftComposerState
 import app.skein.feature.chat.importAttachment
 import app.skein.feature.editor.autocomplete.Suggestion
+import app.skein.feature.shell.host.EntryAction
 import app.skein.feature.shell.host.EntryTopBar
 import app.skein.feature.shell.host.LocalSkeinWindowLayout
 import app.skein.feature.shell.host.SkeinShellState
@@ -143,7 +144,17 @@ internal fun NewChatLanding(
         Column(Modifier.fillMaxSize()) {
             // As the placeholder beside Conversations it follows the Chat root's rule: no navigation icon.
             Column(Modifier.onSizeChanged { headerHeight = it.height }) {
-                shell.EntryTopBar(key ?: ChatHomeKey, "New chat")
+                shell.EntryTopBar(key ?: ChatHomeKey, "New chat") {
+                    if (deps.tempChat != null) {
+                        EntryAction(
+                            icon = SkeinIcons.Lock,
+                            label = "Temporary chat",
+                            modifier = Modifier.testTag("new_chat_temp_action"),
+                        ) {
+                            shell.navigate { openTempChat(it) }
+                        }
+                    }
+                }
             }
             // T3 Code's start: an empty page and the composer. Recent chats live in the sidebar.
             Column(
@@ -200,6 +211,7 @@ internal fun NewChatLanding(
                                 ) {
                                     sending = true
                                     sendFailed = false
+                                    val selectedModelId = deps.availableModels.firstOrNull { it.isSelected }?.id
                                     val committed =
                                         turns.enqueueNew(
                                             draftKey,
@@ -207,6 +219,7 @@ internal fun NewChatLanding(
                                             snapshot.draft.text,
                                             provisionalTitle(snapshot.draft.text, deps.knowledge.clock()),
                                             knowledgeEnabled = useKnowledge,
+                                            modelId = selectedModelId,
                                         )
                                     scope.launch {
                                         try {

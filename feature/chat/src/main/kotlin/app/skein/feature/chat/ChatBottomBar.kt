@@ -168,7 +168,8 @@ public fun ChatBottomBar(
     val writable = enabled && (composerState?.enabled ?: true)
     val scope = rememberCoroutineScope()
     var lastInsertSeq by remember(composerState) { mutableStateOf(0) }
-    LaunchedEffect(insertedText) {
+    LaunchedEffect(insertedText, writable) {
+        if (!writable) return@LaunchedEffect
         val (seq, textToInsert) = insertedText ?: return@LaunchedEffect
         if (seq > lastInsertSeq && textToInsert.isNotBlank()) {
             lastInsertSeq = seq
@@ -298,12 +299,17 @@ public fun ChatBottomBar(
                 .padding(top = SkeinSpacing.space12, bottom = SkeinSpacing.space4),
     ) {
         WikilinkAutocompletePopup(state = autocompleteState)
-        if (threadSuggestions.isNotEmpty() && activeThreadTrigger != null) {
-            val trigger = activeThreadTrigger!!
+        val trigger = activeThreadTrigger
+        if (threadSuggestions.isNotEmpty() && trigger != null) {
             ThreadRefSuggestionsBar(
                 suggestions = threadSuggestions,
                 onSelect = { suggestion ->
                     val text = composerValue.value.text
+                    if (trigger.start !in 0..text.length) {
+                        activeThreadTrigger = null
+                        threadSuggestions = emptyList()
+                        return@ThreadRefSuggestionsBar
+                    }
                     val caret =
                         composerValue.value.selection.end
                             .coerceIn(trigger.start, text.length)

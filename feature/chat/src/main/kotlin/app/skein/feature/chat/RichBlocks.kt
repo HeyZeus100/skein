@@ -1,5 +1,6 @@
 package app.skein.feature.chat
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,9 +20,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.designsystem.theme.SkeinSize
@@ -62,23 +67,36 @@ public data class MermaidDiagram(
     val edges: List<MermaidEdge>,
 )
 
-private val FENCE_START = Regex("^```([a-zA-Z0-9_-]*)(.*)$")
+private val FENCE_START = Regex("^(`{3,}|~{3,})([a-zA-Z0-9_-]*)(.*)$")
 private val EDIT_NOTE_ATTR = Regex("""note\s*=\s*"([^"]{1,200})"""")
 private val DISPLAY_MATH_DOLLAR = Regex("""\$\$([\s\S]+?)\$\$""")
 private val DISPLAY_MATH_BRACKET = Regex("""\\\[([\s\S]+?)\\]""")
 private val INLINE_MATH_DOLLAR = Regex("""(?<!\\)\$(?!\s)(?!\d[\d,.]*(?:\s|$))([^$\n]+?)(?<!\s)\$""")
-private val INLINE_MATH_PAREN = Regex("""\\\(([^)\n]+?)\\\)""")
+private val INLINE_MATH_PAREN = Regex("""\\\(([^\n]+?)\\\)""")
+private val LATEX_FRAC = Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""")
+private val LATEX_SQRT = Regex("""\\sqrt\{([^{}]+)\}""")
+private val LATEX_TEXT = Regex("""\\text\{([^{}]+)\}""")
+private val LATEX_COMMAND = Regex("""\\([A-Za-z]+)""")
+private val LATEX_SUP_GROUP = Regex("""\^\{([^{}]+)\}""")
+private val LATEX_SUP_SINGLE = Regex("""\^([0-9n+-])""")
+private val LATEX_SUB_GROUP = Regex("""_\{([^{}]+)\}""")
+private val LATEX_SUB_SINGLE = Regex("""_([0-9ijn])""")
+private val MULTISPACE = Regex("""\s+""")
 
 private val FLOW_EDGE_REGEX =
     Regex(
         """^\s*([A-Za-z0-9_]+)(?:\s*[\[\(\{]"?([^\]\)\}"]+)"?[\]\)\}])?\s*(?:-->|==>|-.->|->)\s*(?:\|([^|]+)\|\s*)?([A-Za-z0-9_]+)(?:\s*[\[\(\{]"?([^\]\)\}"]+)"?[\]\)\}])?""",
     )
-private val SEQ_EDGE_REGEX = Regex("""^\s*([A-Za-z0-9_ ]+?)\s*(?:->>|-->>|->|-->)\s*([A-Za-z0-9_ ]+?)\s*:\s*(.+)$""")
+private val SEQ_EDGE_REGEX = Regex("""^\s*([^:\n\r>-]+?)\s*(?:->>|-->>|->|-->)\s*([^:\n\r>-]+?)\s*:\s*(.+)$""")
+
+private val SPECIAL_FENCE_LANGS = setOf("mermaid", "math", "latex", "tex", "note-edit", "edit-note")
+private const val MAX_RENDERED_EDGES = 30
 
 /**
  * Splits [text] into ordinary Markdown segments and structured Mermaid, Math,
- * and Note-Edit proposal blocks. Ordinary prose without special blocks returns
- * a single [RichBlock.Markdown] entry.
+ * and Note-Edit proposal blocks. Tracks regular fenced code blocks so examples
+ * inside code fences (such as ` ```markdown ` containing ` ```note-edit ` or `$$...$$`)
+ * are preserved verbatim as Markdown.
  */
 public fun splitRichBlocks(text: String): List<RichBlock> {
     if (text.isEmpty()) return emptyList()
@@ -86,48 +104,78 @@ public fun splitRichBlocks(text: String): List<RichBlock> {
     val lines = text.split('\n')
     val mdBuf = StringBuilder()
 
-    fun flushMarkdown() {
+    fun flushMarkdown(processMath: Boolean) {
         val raw = mdBuf.toString()
         mdBuf.setLength(0)
         if (raw.isEmpty()) return
-        extractDisplayMath(raw, blocks)
+        if (processMath) {
+            extractDisplayMath(raw, blocks)
+        } else {
+            blocks += RichBlock.Markdown(raw)
+        }
     }
 
     var i = 0
+    var activeCodeFenceChar: Char? = null
+    var activeCodeFenceLen = 0
     while (i < lines.size) {
         val line = lines[i]
-        val match = FENCE_START.matchEntire(line.trim())
-        val lang = match?.groupValues?.get(1)?.lowercase()
-        if (match != null && lang in setOf("mermaid", "math", "latex", "tex", "note-edit", "edit-note")) {
-            val rest = match.groupValues[2].trim()
-            val bodyLines = mutableListOf<String>()
-            var closed = false
-            var j = i + 1
-            while (j < lines.size) {
-                if (lines[j].trim() == "```") {
-                    closed = true
-                    break
-                }
-                bodyLines += lines[j]
-                j++
+        val trimmed = line.trim()
+        if (activeCodeFenceChar != null) {
+            if (mdBuf.isNotEmpty()) mdBuf.append('\n')
+            mdBuf.append(line)
+            if (trimmed.length >= activeCodeFenceLen && trimmed.all { it == activeCodeFenceChar }) {
+                activeCodeFenceChar = null
+                activeCodeFenceLen = 0
+                flushMarkdown(processMath = false)
             }
-            if (closed) {
-                flushMarkdown()
-                val body = bodyLines.joinToString("\n")
-                when (lang) {
-                    "mermaid" -> blocks += RichBlock.Mermaid(body, parseMermaidDiagram(body))
-                    "math", "latex", "tex" -> blocks += RichBlock.Math(body.trim(), formatLatexMath(body.trim()))
-                    "note-edit", "edit-note" -> {
-                        val title =
-                            EDIT_NOTE_ATTR
-                                .find(rest)
-                                ?.groupValues
-                                ?.get(1)
-                                ?.trim() ?: "Proposed note"
-                        blocks += RichBlock.NoteEdit(ProposedNoteEdit(noteTitle = title, proposedBody = body))
+            i++
+            continue
+        }
+        val match = FENCE_START.matchEntire(trimmed)
+        if (match != null) {
+            val fence = match.groupValues[1]
+            val lang = match.groupValues[2].lowercase()
+            val rest = match.groupValues[3].trim()
+            if (fence[0] == '`' && lang in SPECIAL_FENCE_LANGS) {
+                val bodyLines = mutableListOf<String>()
+                var closed = false
+                var j = i + 1
+                while (j < lines.size) {
+                    val closeCandidate = lines[j].trim()
+                    if (closeCandidate.length >= fence.length && closeCandidate.all { it == '`' }) {
+                        closed = true
+                        break
                     }
+                    bodyLines += lines[j]
+                    j++
                 }
-                i = j + 1
+                if (closed) {
+                    flushMarkdown(processMath = true)
+                    val body = bodyLines.joinToString("\n")
+                    when (lang) {
+                        "mermaid" -> blocks += RichBlock.Mermaid(body, parseMermaidDiagram(body))
+                        "math", "latex", "tex" -> blocks += RichBlock.Math(body.trim(), formatLatexMath(body.trim()))
+                        "note-edit", "edit-note" -> {
+                            val title =
+                                EDIT_NOTE_ATTR
+                                    .find(rest)
+                                    ?.groupValues
+                                    ?.get(1)
+                                    ?.trim() ?: "Proposed note"
+                            blocks += RichBlock.NoteEdit(ProposedNoteEdit(noteTitle = title, proposedBody = body))
+                        }
+                    }
+                    i = j + 1
+                    continue
+                }
+            } else {
+                // Entering an ordinary fenced code block: flush prose above it, then preserve verbatim.
+                flushMarkdown(processMath = true)
+                activeCodeFenceChar = fence[0]
+                activeCodeFenceLen = fence.length
+                mdBuf.append(line)
+                i++
                 continue
             }
         }
@@ -135,8 +183,22 @@ public fun splitRichBlocks(text: String): List<RichBlock> {
         mdBuf.append(line)
         i++
     }
-    flushMarkdown()
-    return blocks
+    flushMarkdown(processMath = activeCodeFenceChar == null)
+    return mergeAdjacentMarkdownBlocks(blocks)
+}
+
+private fun mergeAdjacentMarkdownBlocks(blocks: List<RichBlock>): List<RichBlock> {
+    if (blocks.size <= 1) return blocks
+    val merged = mutableListOf<RichBlock>()
+    for (block in blocks) {
+        val prev = merged.lastOrNull()
+        if (prev is RichBlock.Markdown && block is RichBlock.Markdown) {
+            merged[merged.lastIndex] = RichBlock.Markdown("${prev.text}\n${block.text}")
+        } else {
+            merged += block
+        }
+    }
+    return merged
 }
 
 private fun extractDisplayMath(
@@ -235,17 +297,18 @@ public fun parseMermaidDiagram(source: String): MermaidDiagram {
 /** Pure-Kotlin LaTeX-to-Unicode math formatter (offline, zero WebView/JS). */
 public fun formatLatexMath(tex: String): String {
     var out = tex.trim()
-    out = out.replace(Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}"""), "($1)/($2)")
-    out = out.replace(Regex("""\\sqrt\{([^{}]+)\}"""), "√($1)")
-    out = out.replace(Regex("""\\text\{([^{}]+)\}"""), "$1")
-    for ((cmd, sym) in LATEX_SYMBOLS) {
-        out = out.replace(cmd, sym)
-    }
-    out = out.replace(Regex("""\^\{([^{}]+)\}""")) { toSuperscript(it.groupValues[1]) }
-    out = out.replace(Regex("""\^([0-9n+-])""")) { toSuperscript(it.groupValues[1]) }
-    out = out.replace(Regex("""_\{([^{}]+)\}""")) { toSubscript(it.groupValues[1]) }
-    out = out.replace(Regex("""_([0-9ijn])""")) { toSubscript(it.groupValues[1]) }
-    return out.replace(Regex("""\s+"""), " ").trim()
+    out = LATEX_FRAC.replace(out, "($1)/($2)")
+    out = LATEX_SQRT.replace(out, "√($1)")
+    out = LATEX_TEXT.replace(out, "$1")
+    out =
+        LATEX_COMMAND.replace(out) { m ->
+            LATEX_SYMBOL_MAP[m.groupValues[1]] ?: m.value
+        }
+    out = LATEX_SUP_GROUP.replace(out) { toSuperscript(it.groupValues[1]) }
+    out = LATEX_SUP_SINGLE.replace(out) { toSuperscript(it.groupValues[1]) }
+    out = LATEX_SUB_GROUP.replace(out) { toSubscript(it.groupValues[1]) }
+    out = LATEX_SUB_SINGLE.replace(out) { toSubscript(it.groupValues[1]) }
+    return MULTISPACE.replace(out, " ").trim()
 }
 
 private fun toSuperscript(s: String): String = s.map { SUPERSCRIPTS[it] ?: it }.joinToString("")
@@ -289,44 +352,45 @@ private val SUBSCRIPTS =
         'n' to 'ₙ',
     )
 
-private val LATEX_SYMBOLS =
-    listOf(
-        "\\alpha" to "α",
-        "\\beta" to "β",
-        "\\gamma" to "γ",
-        "\\delta" to "δ",
-        "\\epsilon" to "ε",
-        "\\theta" to "θ",
-        "\\lambda" to "λ",
-        "\\mu" to "μ",
-        "\\pi" to "π",
-        "\\sigma" to "σ",
-        "\\omega" to "ω",
-        "\\Delta" to "Δ",
-        "\\Sigma" to "Σ",
-        "\\Omega" to "Ω",
-        "\\sum" to "∑",
-        "\\prod" to "∏",
-        "\\int" to "∫",
-        "\\infty" to "∞",
-        "\\pm" to "±",
-        "\\times" to "×",
-        "\\cdot" to "·",
-        "\\div" to "÷",
-        "\\leq" to "≤",
-        "\\le" to "≤",
-        "\\geq" to "≥",
-        "\\ge" to "≥",
-        "\\neq" to "≠",
-        "\\approx" to "≈",
-        "\\to" to "→",
-        "\\rightarrow" to "→",
-        "\\Rightarrow" to "⇒",
-        "\\in" to "∈",
-        "\\forall" to "∀",
-        "\\exists" to "∃",
-        "\\left" to "",
-        "\\right" to "",
+private val LATEX_SYMBOL_MAP =
+    mapOf(
+        "alpha" to "α",
+        "beta" to "β",
+        "gamma" to "γ",
+        "delta" to "δ",
+        "epsilon" to "ε",
+        "theta" to "θ",
+        "lambda" to "λ",
+        "mu" to "μ",
+        "pi" to "π",
+        "sigma" to "σ",
+        "omega" to "ω",
+        "Delta" to "Δ",
+        "Sigma" to "Σ",
+        "Omega" to "Ω",
+        "sum" to "∑",
+        "prod" to "∏",
+        "int" to "∫",
+        "infty" to "∞",
+        "pm" to "±",
+        "times" to "×",
+        "cdot" to "·",
+        "div" to "÷",
+        "leq" to "≤",
+        "le" to "≤",
+        "geq" to "≥",
+        "ge" to "≥",
+        "neq" to "≠",
+        "approx" to "≈",
+        "to" to "→",
+        "rightarrow" to "→",
+        "leftarrow" to "←",
+        "Rightarrow" to "⇒",
+        "in" to "∈",
+        "forall" to "∀",
+        "exists" to "∃",
+        "left" to "",
+        "right" to "",
     )
 
 /** Flat hairline-bordered native Compose Mermaid diagram card with Source toggle. */
@@ -378,7 +442,8 @@ internal fun MermaidCard(
                 verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
                 modifier = Modifier.fillMaxWidth().padding(SkeinSpacing.space12),
             ) {
-                block.diagram.edges.forEach { edge ->
+                val visibleEdges = block.diagram.edges.take(MAX_RENDERED_EDGES)
+                visibleEdges.forEach { edge ->
                     val fromLabel = block.diagram.nodes[edge.from] ?: edge.from
                     val toLabel = block.diagram.nodes[edge.to] ?: edge.to
                     Row(
@@ -386,23 +451,53 @@ internal fun MermaidCard(
                         horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        DiagramNodeBox(fromLabel)
+                        DiagramNodeBox(fromLabel, Modifier.weight(1f, fill = false))
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             edge.label?.let {
                                 Text(
                                     text = it,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text(
-                                text = "→",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
+                            val arrowColor = colors.onSurfaceVariant
+                            Canvas(modifier = Modifier.size(width = 20.dp, height = 10.dp)) {
+                                val midY = size.height / 2f
+                                val stroke = 1.5.dp.toPx()
+                                drawLine(
+                                    color = arrowColor,
+                                    start = Offset(0f, midY),
+                                    end = Offset(size.width - stroke, midY),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = arrowColor,
+                                    start = Offset(size.width - 5.dp.toPx(), midY - 3.5.dp.toPx()),
+                                    end = Offset(size.width - stroke, midY),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = arrowColor,
+                                    start = Offset(size.width - 5.dp.toPx(), midY + 3.5.dp.toPx()),
+                                    end = Offset(size.width - stroke, midY),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
                         }
-                        DiagramNodeBox(toLabel)
+                        DiagramNodeBox(toLabel, Modifier.weight(1f, fill = false))
                     }
+                }
+                if (block.diagram.edges.size > MAX_RENDERED_EDGES) {
+                    Text(
+                        text = "… ${block.diagram.edges.size - MAX_RENDERED_EDGES} more edges",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -410,15 +505,20 @@ internal fun MermaidCard(
 }
 
 @Composable
-private fun DiagramNodeBox(label: String) {
+private fun DiagramNodeBox(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
     Text(
         text = label,
         style = MaterialTheme.typography.labelMedium,
         color = colors.onSurface,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
         modifier =
-            Modifier
+            modifier
                 .clip(shape)
                 .background(colors.surfaceContainerHigh)
                 .border(SkeinSize.hairline, colors.outlineVariant, shape)
