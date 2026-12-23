@@ -122,7 +122,10 @@ fun SkeinDrawerContent(
         ) {
             SkeinDestination.entries.forEach { d ->
                 // Wider cells for longer names, so "Knowledge" is never cut short.
-                val share = d.label.length.coerceAtLeast(MIN_LABEL_SHARE).toFloat()
+                val share =
+                    d.label.length
+                        .coerceAtLeast(MIN_LABEL_SHARE)
+                        .toFloat()
                 DrawerDestination(d, selected = d == destination, onClick = { onNavigate(d) }, Modifier.weight(share))
             }
         }

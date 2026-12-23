@@ -438,15 +438,14 @@ class MainActivityComposeTest {
 
     @Test
     @Config(qualifiers = "w400dp-h800dp")
-    fun `the unlocked shell shows a titled recent note on the chat landing`() {
+    fun `a note is reached from Knowledge and opens its editor`() {
         runBlocking {
             app.repository.createDocument(NewDocument(DocumentKind.NOTE, "Seeded Note", "content"))
         }
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitTag(ChatEntryTestTags.LANDING)
-            composeRule.onNodeWithText("Seeded Note").assertExists()
             composeRule.onNodeWithText("No tabs open", substring = true).assertDoesNotExist()
-            composeRule.onNodeWithText("Seeded Note").performClick()
+            composeRule.openNoteFromKnowledge("Seeded Note")
             awaitTag(NoteTabTestTags.ROOT)
         }
     }
@@ -454,10 +453,7 @@ class MainActivityComposeTest {
     private fun openNoteGraph() {
         runBlocking { app.repository.createDocument(NewDocument(DocumentKind.NOTE, "Graph Me", "content")) }
         awaitTag(ChatEntryTestTags.LANDING)
-        composeRule.waitUntil(timeoutMillis = WAIT_MILLIS) {
-            composeRule.onAllNodesWithText("Graph Me").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Graph Me").performClick()
+        composeRule.openNoteFromKnowledge("Graph Me")
         awaitTag(NoteTabTestTags.GRAPH_BUTTON)
         composeRule.onNodeWithTag(NoteTabTestTags.GRAPH_BUTTON).performSemanticsAction(SemanticsActions.OnClick)
         awaitTag(KnowledgeEntryTestTags.CONNECTIONS)

@@ -73,14 +73,11 @@ class ShellHotfixComposeTest {
     }
 
     @Test
-    fun `a past chat reopened from Recent opens the chat screen`() {
+    fun `a past chat reopened from the sidebar opens the chat screen`() {
         runBlocking { app.repository.createDocument(NewDocument(DocumentKind.CHAT, "Past chat", "")) }
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitTag(ChatEntryTestTags.LANDING)
-            composeRule
-                .onNode(
-                    hasText("Past chat") and hasAnyAncestor(hasTestTag(ChatEntryTestTags.LANDING)),
-                ).performClick()
+            composeRule.openChatFromSidebar("Past chat")
             awaitTag(CHAT_SCREEN_TEST_TAG)
             composeRule.onNodeWithTag(NoteTabTestTags.ROOT).assertDoesNotExist()
         }

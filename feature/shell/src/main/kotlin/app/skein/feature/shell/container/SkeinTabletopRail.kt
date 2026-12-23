@@ -12,8 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -229,7 +230,11 @@ private fun RailControlContent(
             RailControl.Space -> SkeinSpaceSwitcher(spaces, compact = true)
             RailControl.NewChat ->
                 SkeinTooltip("New chat") {
-                    FilledIconButton(onNewChat, Modifier.size(56.dp).skeinFocusRing()) {
+                    FilledTonalIconButton(
+                        onNewChat,
+                        Modifier.size(56.dp).skeinFocusRing(),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
                         Icon(
                             painterResource(SkeinIcons.NewChat),
                             contentDescription = "New chat",

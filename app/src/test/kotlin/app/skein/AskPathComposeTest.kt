@@ -3,9 +3,6 @@ package app.skein
 import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -156,11 +153,7 @@ class AskPathComposeTest {
                     ChatKnowledge.setEnabled(repository, it.id, false)
                 }
             }
-        val row = hasText(chat.title) and hasAnyAncestor(hasTestTag(ChatEntryTestTags.LANDING))
-        awaitCondition(
-            "the seeded general-knowledge chat",
-        ) { composeRule.onAllNodes(row).fetchSemanticsNodes().isNotEmpty() }
-        composeRule.onNode(row).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.openChatFromSidebar(chat.title)
         awaitTag(CHAT_SCREEN_TEST_TAG)
         return chat.id
     }

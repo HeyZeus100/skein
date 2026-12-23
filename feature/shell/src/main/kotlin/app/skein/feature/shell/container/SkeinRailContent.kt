@@ -8,8 +8,9 @@ package app.skein.feature.shell.container
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Text
@@ -56,8 +57,9 @@ fun SkeinRailContent(
         header = {
             SkeinSpaceSwitcher(spaces, compact = true)
             SkeinTooltip("New chat") {
-                FilledIconButton(
+                FilledTonalIconButton(
                     onClick = onNewChat,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.size(NEW_CHAT_BUTTON_SIZE).skeinFocusRing(),
                 ) {
                     Icon(

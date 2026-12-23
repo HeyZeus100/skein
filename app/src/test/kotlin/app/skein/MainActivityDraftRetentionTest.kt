@@ -5,13 +5,9 @@ import android.os.Parcel
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextRange
@@ -113,7 +109,7 @@ class MainActivityDraftRetentionTest {
 
     private fun openChat() {
         awaitTag(ChatEntryTestTags.LANDING)
-        composeRule.onNode(hasText(TITLE) and hasAnyAncestor(hasTestTag(ChatEntryTestTags.LANDING))).performClick()
+        composeRule.openChatFromSidebar(TITLE)
         awaitTag(COMPOSER_TEST_TAG)
     }
 
