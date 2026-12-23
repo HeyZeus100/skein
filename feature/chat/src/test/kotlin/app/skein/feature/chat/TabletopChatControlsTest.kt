@@ -76,13 +76,13 @@ class TabletopChatControlsTest {
     fun `conversation chip and composer avoid tabletop hinge as IME rises and restore when flat`() {
         setHost()
         composeRule.runOnIdle { shell.navigate { goTo(it, ChatKey(SkeinId.of(chat.id))) } }
-        verifyControls(listOf(COMPOSER_TEST_TAG, ChatEntryTestTags.CONTEXT_ACTION))
+        verifyControls(listOf(COMPOSER_CARD_TEST_TAG, ChatEntryTestTags.CONTEXT_ACTION))
     }
 
     @Test
     fun `landing composer avoids tabletop hinge as IME rises and restores when flat`() {
         setHost()
-        verifyControls(listOf(COMPOSER_TEST_TAG))
+        verifyControls(listOf(COMPOSER_CARD_TEST_TAG))
     }
 
     @Test
@@ -158,10 +158,10 @@ class TabletopChatControlsTest {
             }
         }
         dispatchInsets((window.height - 530f * density).toInt())
-        val guarded = composeRule.onNodeWithTag(COMPOSER_TEST_TAG).fetchSemanticsNode().boundsInRoot
+        val guarded = composeRule.onNodeWithTag(COMPOSER_CARD_TEST_TAG).fetchSemanticsNode().boundsInRoot
         tabletop.value = false
         composeRule.waitForIdle()
-        val flat = composeRule.onNodeWithTag(COMPOSER_TEST_TAG).fetchSemanticsNode().boundsInRoot
+        val flat = composeRule.onNodeWithTag(COMPOSER_CARD_TEST_TAG).fetchSemanticsNode().boundsInRoot
         assertTrue("non-vacuous: flat control crosses former hinge", flat.top < HINGE_BOTTOM * density)
         assertTrue("flat returns to the keyboard: $flat", flat.bottom > HINGE_TOP * density)
         tabletop.value = true
@@ -169,7 +169,7 @@ class TabletopChatControlsTest {
         assertEquals(
             "posture guard does not accumulate clearance",
             guarded,
-            composeRule.onNodeWithTag(COMPOSER_TEST_TAG).fetchSemanticsNode().boundsInRoot,
+            composeRule.onNodeWithTag(COMPOSER_CARD_TEST_TAG).fetchSemanticsNode().boundsInRoot,
         )
     }
 

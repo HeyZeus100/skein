@@ -158,7 +158,6 @@ public fun ChatScreen(
                 hinge = tabletopHinge,
             ) {
                 Column(Modifier.onSizeChanged { contextHeight = it.height }) {
-                    contextChip()
                     DraftLoadNotice(composerState)
                 }
                 ChatBottomBar(
@@ -178,6 +177,7 @@ public fun ChatScreen(
                     onCreateWikilink = onCreateWikilink,
                     onSlashCommand = onSlashCommand,
                     modifier = Modifier.fillMaxWidth(),
+                    controls = { contextChip() },
                 )
             }
         }

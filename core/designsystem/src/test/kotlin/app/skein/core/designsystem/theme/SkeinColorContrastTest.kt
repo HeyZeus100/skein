@@ -87,10 +87,10 @@ class SkeinColorContrastTest {
     @Test
     fun `composited backgrounds match contrast-py's measured hex`() {
         // DESIGN_SYSTEM.md §6.5: selection highlight and disabled text, both themes.
-        assertEquals(0xFF2E4850, resolve("dark", "surface+primary@0.30"))
-        assertEquals(0xFFB2CED7, resolve("light", "surface+primary@0.30"))
-        assertEquals(0xFF5F6264, resolve("dark", "onSurface@0.38"))
-        assertEquals(0xFFA2A5A8, resolve("light", "onSurface@0.38"))
+        assertEquals(0xFF353F58, resolve("dark", "surface+primary@0.30"))
+        assertEquals(0xFFBDC8F1, resolve("light", "surface+primary@0.30"))
+        assertEquals(0xFF636365, resolve("dark", "onSurface@0.38"))
+        assertEquals(0xFFA5A5A6, resolve("light", "onSurface@0.38"))
     }
 
     @Test

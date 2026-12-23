@@ -103,7 +103,6 @@ private fun PreviewChatLayout(showContextPanel: Boolean) {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(text = LocalSkeinTokens.current.glyphs.searchPrompt, color = MaterialTheme.colorScheme.primary)
                 Text(
                     text = "reply…",
                     modifier = Modifier.weight(1f).padding(start = 4.dp),

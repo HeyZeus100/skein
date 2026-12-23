@@ -8,7 +8,7 @@
         `SkeinColors.dark.surface` (`docs/ux/DESIGN_SYSTEM.md` §6.2).
     -->
     <style name="Theme.Skein.Launch" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0D1012</item>
+        <item name="android:windowBackground">#0F0F11</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
