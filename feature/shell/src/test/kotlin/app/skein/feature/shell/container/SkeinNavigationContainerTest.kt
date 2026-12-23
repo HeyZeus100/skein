@@ -170,7 +170,8 @@ class SkeinNavigationContainerTest {
 
     @Test
     fun `drawer destination closes a drawer opened by content beside a rail`() {
-        assertRailDrawerActionCloses("Settings", "navigate:SETTINGS")
+        // Destinations are pinned under the chat list, so there is nothing to scroll to.
+        assertRailDrawerActionCloses("Settings", "navigate:SETTINGS", inList = false)
     }
 
     @Test
@@ -191,6 +192,7 @@ class SkeinNavigationContainerTest {
     private fun assertRailDrawerActionCloses(
         label: String,
         expectedAction: String,
+        inList: Boolean = true,
     ) {
         val actions = mutableListOf<String>()
         setContent(
@@ -215,9 +217,11 @@ class SkeinNavigationContainerTest {
         composeRule.onNodeWithTag(SkeinNavContainerTestTags.RAIL).assertIsDisplayed()
         composeRule.onNodeWithTag(OPEN_DRAWER_TAG).performClick()
         composeRule.onNodeWithTag(SkeinNavContainerTestTags.DRAWER_SHEET).assertIsDisplayed()
-        composeRule
-            .onNode(hasScrollAction() and hasAnyAncestor(hasTestTag(SkeinNavContainerTestTags.DRAWER_SHEET)))
-            .performScrollToNode(hasText(label))
+        if (inList) {
+            composeRule
+                .onNode(hasScrollAction() and hasAnyAncestor(hasTestTag(SkeinNavContainerTestTags.DRAWER_SHEET)))
+                .performScrollToNode(hasText(label))
+        }
         composeRule
             .onNode(hasText(label) and hasAnyAncestor(hasTestTag(SkeinNavContainerTestTags.DRAWER_SHEET)))
             .performClick()

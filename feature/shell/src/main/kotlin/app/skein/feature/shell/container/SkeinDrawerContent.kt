@@ -8,20 +8,34 @@
 // Rename/Delete as [app.skein.core.designsystem.components.SkeinAction]s.
 package app.skein.feature.shell.container
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import app.skein.core.designsystem.components.SkeinAction
 import app.skein.core.designsystem.components.SkeinListRow
 import app.skein.core.designsystem.components.SkeinSectionHeader
@@ -59,61 +73,100 @@ fun SkeinDrawerContent(
     // "Yesterday". Re-key on a coarser clock (e.g. the current LocalDate)
     // if that turns out to matter.
     val groups = groupChatHistory(history, now(), zone)
-
-    LazyColumn(modifier = modifier.fillMaxSize()) {
-        item(key = "space-switcher") {
-            SkeinSpaceSwitcher(spaces, Modifier.padding(top = SkeinSpacing.space8))
-        }
-        item(key = "new-chat") {
-            Button(
-                onClick = onNewChat,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = SkeinSpacing.space16, vertical = SkeinSpacing.space8)
-                        .skeinFocusRing(),
-            ) {
-                Icon(
-                    painter = painterResource(SkeinIcons.NewChat),
-                    contentDescription = null,
-                    modifier = Modifier.size(SkeinSize.iconStandard),
-                )
-                Text(" New chat", modifier = Modifier.padding(start = SkeinSpacing.space8))
+    // T3 Code's shape: the sidebar is the list of chats. Where to go (Knowledge, Graph, Models,
+    // Settings) is a compact row pinned to the bottom, always in reach and never pushing chats down.
+    Column(modifier = modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            item(key = "space-switcher") {
+                SkeinSpaceSwitcher(spaces, Modifier.padding(top = SkeinSpacing.space8))
             }
-        }
-        item(key = "search") {
-            SkeinListRow(
-                title = "Search or run a command",
-                leadingIcon = SkeinIcons.Search,
-                onClick = onSearch,
-            )
-        }
-        items(SkeinDestination.entries, key = { "dest-${it.name}" }) { d ->
-            SkeinListRow(
-                title = d.label,
-                leadingIcon = if (d == destination) d.iconSelected else d.icon,
-                selected = d == destination,
-                onClick = { onNavigate(d) },
-            )
-        }
-        if (history.isNotEmpty()) {
-            item(key = "chats-divider") {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = SkeinSpacing.space8),
-                    thickness = SkeinSize.hairline,
-                    color = MaterialTheme.colorScheme.outlineVariant,
+            item(key = "new-chat") {
+                OutlinedButton(
+                    onClick = onNewChat,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(SkeinSize.hairline, MaterialTheme.colorScheme.outlineVariant),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space8)
+                            .skeinFocusRing(),
+                ) {
+                    Icon(
+                        painter = painterResource(SkeinIcons.NewChat),
+                        contentDescription = null,
+                        modifier = Modifier.size(SkeinSize.iconStandard),
+                    )
+                    Text(" New chat", modifier = Modifier.padding(start = SkeinSpacing.space8))
+                }
+            }
+            item(key = "search") {
+                SkeinListRow(
+                    title = "Search or run a command",
+                    leadingIcon = SkeinIcons.Search,
+                    onClick = onSearch,
                 )
             }
-            item(key = "chats-header") { SkeinSectionHeader("Chats") }
             groups.forEach { group ->
                 item(key = "group-${group.label}") { SkeinSectionHeader(group.label) }
                 items(group.items, key = { it.id }) { row -> ChatHistoryRow(row) }
             }
         }
+        HorizontalDivider(thickness = SkeinSize.hairline, color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .selectableGroup()
+                    .padding(horizontal = SkeinSpacing.space4, vertical = SkeinSpacing.space4),
+        ) {
+            SkeinDestination.entries.forEach { d ->
+                // Wider cells for longer names, so "Knowledge" is never cut short.
+                val share = d.label.length.coerceAtLeast(MIN_LABEL_SHARE).toFloat()
+                DrawerDestination(d, selected = d == destination, onClick = { onNavigate(d) }, Modifier.weight(share))
+            }
+        }
     }
 }
 
-/** One chat-history row (`CHAT_UX_SPEC.md` §12.3), shared by the drawer and Chat's Conversations pane. */
+/** One destination in the sidebar's bottom row: an icon over a short label. */
+@Composable
+private fun DrawerDestination(
+    destination: SkeinDestination,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tint = if (selected) colors.onSurface else colors.onSurfaceVariant
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier =
+            modifier
+                .heightIn(min = SkeinSize.rowOneLine)
+                .clip(MaterialTheme.shapes.small)
+                .background(if (selected) colors.surfaceContainerHigh else Color.Transparent)
+                .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+                .skeinFocusRing()
+                .padding(vertical = SkeinSpacing.space4),
+    ) {
+        Icon(
+            painter = painterResource(if (selected) destination.iconSelected else destination.icon),
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(SkeinSize.iconStandard),
+        )
+        Text(
+            text = destination.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 fun ChatHistoryRow(
     item: ChatHistoryItem,
@@ -142,3 +195,5 @@ fun ChatHistoryRow(
             ),
     )
 }
+
+private const val MIN_LABEL_SHARE = 6
