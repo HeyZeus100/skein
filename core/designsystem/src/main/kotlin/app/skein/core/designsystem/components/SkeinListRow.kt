@@ -49,7 +49,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.LocalSkeinDensity
+import app.skein.core.designsystem.theme.SkeinDensityMode
 import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.designsystem.theme.SkeinSpacing
 
@@ -92,8 +95,13 @@ fun SkeinListRow(
     selected: Boolean = false,
     menuActions: List<SkeinAction> = emptyList(),
     moreOptionsLabel: String = "More options for “$title”",
-    minHeight: Dp = if (supportingText == null) SkeinSize.rowOneLine else SkeinSize.rowTwoLine,
+    minHeight: Dp =
+        when (LocalSkeinDensity.current) {
+            SkeinDensityMode.COMFORTABLE -> if (supportingText == null) SkeinSize.rowOneLine else SkeinSize.rowTwoLine
+            SkeinDensityMode.COMPACT -> if (supportingText == null) COMPACT_ROW_ONE_LINE else COMPACT_ROW_TWO_LINE
+        },
 ) {
+    val compact = LocalSkeinDensity.current == SkeinDensityMode.COMPACT
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val interactionSource = remember { MutableInteractionSource() }
@@ -149,7 +157,10 @@ fun SkeinListRow(
                 Spacer(Modifier.width(SkeinSpacing.space16))
             }
             Column(
-                modifier = Modifier.weight(1f).padding(vertical = SkeinSpacing.space8),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .padding(vertical = if (compact) SkeinSpacing.space4 else SkeinSpacing.space8),
             ) {
                 Text(
                     text = title,
@@ -291,6 +302,9 @@ private fun MenuItem(
  * press, so it never also clicks. Keyed on `Unit`: [action] must only touch
  * remembered state (it is captured once), as the row's `openMenu` does.
  */
+private val COMPACT_ROW_ONE_LINE = 44.dp
+private val COMPACT_ROW_TWO_LINE = 56.dp
+
 private fun Modifier.onSecondaryClick(action: () -> Unit): Modifier =
     pointerInput(Unit) {
         awaitPointerEventScope {

@@ -25,6 +25,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -101,7 +103,8 @@ internal fun NewChatLanding(
     val scope = rememberCoroutineScope()
     val spaceId = (shell.nav.space?.value ?: deps.defaultSpaceId)?.takeIf { SkeinId.parse(it) != null }
     // The root has one stable, encrypted draft per Space, including process restoration.
-    val draftKey = spaceId?.let { ChatDraftKey.New(it, (key as? NewChatKey)?.draftId?.value ?: shell.rootDraftId) }
+    val handoffId = (key as? NewChatKey)?.draftId?.value ?: shell.rootDraftId
+    val draftKey = spaceId?.let { ChatDraftKey.New(it, handoffId) }
     val composer =
         if (deps.drafts != null &&
             draftKey != null
@@ -110,6 +113,15 @@ internal fun NewChatLanding(
         } else {
             null
         }
+    var insertSeq by remember(handoffId) { mutableIntStateOf(0) }
+    var insertedText by remember(handoffId) { mutableStateOf<Pair<Int, String>?>(null) }
+    val draftSignal by deps.handoff.draftSignal.collectAsState()
+    LaunchedEffect(handoffId, draftSignal) {
+        deps.handoff.takeDraft(handoffId)?.let { prefill ->
+            insertSeq++
+            insertedText = insertSeq to prefill
+        }
+    }
     var sending by remember(draftKey) { mutableStateOf(false) }
     var sendFailed by remember(draftKey) { mutableStateOf(false) }
     val knowledgeEnabled = draftKey?.let { shell.newChatKnowledgeEnabled(it.spaceId, it.draftId) } ?: true
@@ -239,6 +251,7 @@ internal fun NewChatLanding(
                             val personaId = shell.nav.space?.value
                             deps.importService?.let { importAttachment(it, name, mime, input, personaId) }
                         },
+                        insertedText = insertedText,
                         modifier = Modifier.fillMaxWidth(),
                         controls = {
                             NewChatKnowledgeToggle(

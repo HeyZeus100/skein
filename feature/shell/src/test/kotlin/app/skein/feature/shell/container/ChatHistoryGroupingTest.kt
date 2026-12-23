@@ -133,4 +133,23 @@ class ChatHistoryGroupingTest {
         assertEquals(listOf("per1"), groups[2].items.map { it.id })
         assertEquals(listOf("arch1"), groups[3].items.map { it.id })
     }
+
+    @Test
+    fun `snoozed sits between active and archived and starts collapsed`() {
+        val items =
+            listOf(
+                item("pin1", daysAgo = 1).copy(isPinned = true),
+                item("act1", daysAgo = 0),
+                item("snz1", daysAgo = 0).copy(isSnoozed = true),
+                item("arch1", daysAgo = 2).copy(isArchived = true),
+            )
+
+        val groups = groupChatHistory(items, NOW, ZONE, Locale.US)
+
+        assertEquals(listOf("Pinned", "Today", "Snoozed", "Archived"), groups.map { it.label })
+        assertEquals(ChatHistoryGroupKind.SNOOZED, groups[2].kind)
+        assertEquals(true, groups[2].collapsible)
+        assertEquals(true, groups[2].defaultCollapsed)
+        assertEquals(listOf("snz1"), groups[2].items.map { it.id })
+    }
 }

@@ -44,6 +44,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.theme.ChatActivityDisplayMode
+import app.skein.core.designsystem.theme.SkeinColorPreset
+import app.skein.core.designsystem.theme.SkeinDensityMode
 import app.skein.core.designsystem.theme.SkeinTheme
 import app.skein.core.designsystem.theme.SkeinThemeMode
 import app.skein.core.vault.key.PassphraseKeyExport
@@ -118,6 +121,11 @@ class MainActivity : FragmentActivity() {
     // bd `skein-l9oi`: Settings > Appearance. Same stable-field-reference
     // reasoning as the setters above.
     private val setThemeMode: suspend (SkeinThemeMode) -> Unit = { appearancePrefs.setThemeMode(it) }
+    private val setColorPreset: suspend (SkeinColorPreset) -> Unit = { appearancePrefs.setColorPreset(it) }
+    private val setDensityMode: suspend (SkeinDensityMode) -> Unit = { appearancePrefs.setDensityMode(it) }
+    private val setActivityDisplayMode: suspend (ChatActivityDisplayMode) -> Unit = {
+        appearancePrefs.setActivityDisplayMode(it)
+    }
 
     // E3.I11 (skein-v9g): the two seams Settings › Security's recovery export
     // needs. Stable field references for the same `remember(...)`-keying
@@ -284,6 +292,11 @@ class MainActivity : FragmentActivity() {
             // flipping Settings › Appearance recomposes immediately, same
             // as `FLAG_SECURE`'s live-update handling above.
             val themeMode by appearancePrefs.themeMode.collectAsState(initial = SkeinThemeMode.SYSTEM)
+            val colorPreset by appearancePrefs.colorPreset.collectAsState(initial = SkeinColorPreset.ZINC)
+            val densityMode by appearancePrefs.densityMode.collectAsState(initial = SkeinDensityMode.COMFORTABLE)
+            val activityDisplayMode by appearancePrefs.activityDisplayMode.collectAsState(
+                initial = ChatActivityDisplayMode.SHOW_ALL,
+            )
             LaunchedEffect(themeMode) { applyEdgeToEdgeStyle(themeMode) }
             // bd `skein-l9oi`/DS3: the system bars only reliably reflect the
             // resolved theme right after `enableEdgeToEdge` runs — a
@@ -308,6 +321,8 @@ class MainActivity : FragmentActivity() {
                 VaultGate(
                     vault = vault,
                     themeMode = themeMode,
+                    colorPreset = colorPreset,
+                    densityMode = densityMode,
                     onUnlocked = {
                         // "After the vault gate returns" (§6.6): re-apply
                         // immediately on unlock, not only on the next ON_RESUME.
@@ -341,7 +356,12 @@ class MainActivity : FragmentActivity() {
                                 )
                             lifecycleScope.launch { notifier.observeAndNotify() }
                         }
-                        SkeinTheme(mode = themeMode) {
+                        SkeinTheme(
+                            mode = themeMode,
+                            colorPreset = colorPreset,
+                            density = densityMode,
+                            activityDisplayMode = activityDisplayMode,
+                        ) {
                             // skein-xtov.24.9 (AL-09b): the Settings destination's view model (Activity-scoped
                             // `SecurityPrefs`/`AppearancePrefs`/biometric reauthentication), built here because
                             // `NavShell` is a plain top-level composable with no `FragmentActivity` of its own.
@@ -368,6 +388,12 @@ class MainActivity : FragmentActivity() {
                                     // bd `skein-l9oi`: Settings › Appearance.
                                     themeModeFlow = appearancePrefs.themeMode,
                                     onSetThemeMode = setThemeMode,
+                                    colorPresetFlow = appearancePrefs.colorPreset,
+                                    onSetColorPreset = setColorPreset,
+                                    densityModeFlow = appearancePrefs.densityMode,
+                                    onSetDensityMode = setDensityMode,
+                                    activityDisplayModeFlow = appearancePrefs.activityDisplayMode,
+                                    onSetActivityDisplayMode = setActivityDisplayMode,
                                 )
                             key(session, workspace) {
                                 var navigationReady by remember { mutableStateOf(false) }
@@ -498,6 +524,8 @@ private fun VaultGate(
     // just the shell — these screens render before there is a session to
     // thread it through `unlockedContent`, so it comes in as its own param.
     themeMode: SkeinThemeMode = SkeinThemeMode.SYSTEM,
+    colorPreset: SkeinColorPreset = SkeinColorPreset.ZINC,
+    densityMode: SkeinDensityMode = SkeinDensityMode.COMFORTABLE,
 ) {
     val unlockState by vault.unlockManager.state.collectAsState()
     val session by vault.session.collectAsState()
@@ -514,9 +542,11 @@ private fun VaultGate(
     when (val phase = gatePhase(session, unlockState, recoveryRequired, provisioned)) {
         is GatePhase.Open -> unlockedContent(phase.session)
         GatePhase.Opening ->
-            SkeinTheme(mode = themeMode) { EdgeToEdgeSurface { m -> OpeningVault(vault.bootstrap, modifier = m) } }
+            SkeinTheme(mode = themeMode, colorPreset = colorPreset, density = densityMode) {
+                EdgeToEdgeSurface { m -> OpeningVault(vault.bootstrap, modifier = m) }
+            }
         GatePhase.RecoveryRequired ->
-            SkeinTheme(mode = themeMode) {
+            SkeinTheme(mode = themeMode, colorPreset = colorPreset, density = densityMode) {
                 EdgeToEdgeSurface { m ->
                     VaultFactorRecoveryScreen(
                         unlockManager = vault.unlockManager,
@@ -526,9 +556,11 @@ private fun VaultGate(
                 }
             }
         GatePhase.Probing ->
-            SkeinTheme(mode = themeMode) { EdgeToEdgeSurface { m -> ProbingVault(modifier = m) } }
+            SkeinTheme(mode = themeMode, colorPreset = colorPreset, density = densityMode) {
+                EdgeToEdgeSurface { m -> ProbingVault(modifier = m) }
+            }
         GatePhase.Setup ->
-            SkeinTheme(mode = themeMode) {
+            SkeinTheme(mode = themeMode, colorPreset = colorPreset, density = densityMode) {
                 EdgeToEdgeSurface { m ->
                     VaultSetupScreen(
                         keyProvider = vault.keyProvider,
@@ -542,7 +574,7 @@ private fun VaultGate(
                 }
             }
         GatePhase.Unlock ->
-            SkeinTheme(mode = themeMode) {
+            SkeinTheme(mode = themeMode, colorPreset = colorPreset, density = densityMode) {
                 EdgeToEdgeSurface { m ->
                     if (resetRequested) {
                         VaultResetScreen(

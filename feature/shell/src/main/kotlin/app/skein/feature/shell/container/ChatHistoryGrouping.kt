@@ -17,6 +17,7 @@ enum class ChatHistoryGroupKind {
     PINNED,
     SPACE,
     DATE,
+    SNOOZED,
     ARCHIVED,
 }
 
@@ -32,11 +33,12 @@ data class ChatHistoryGroup(
 
 /**
  * Organises [items] into T3 Code-style sections:
- * 1. **Pinned** (non-archived pinned threads, newest first)
- * 2. **Active** (non-archived, non-pinned): grouped by Space into collapsible
+ * 1. **Pinned** (non-archived, non-snoozed pinned threads, newest first)
+ * 2. **Active** (non-archived, non-snoozed, non-pinned): grouped by Space into collapsible
  *    folders when [groupBySpace] is true, otherwise bucketed by date
  *    (Today / Yesterday / Previous 7 days / Previous 30 days / month)
- * 3. **Archived** (archived threads, newest first, starting collapsed)
+ * 3. **Snoozed** (snoozed non-archived threads, newest first, starting collapsed)
+ * 4. **Archived** (archived threads, newest first, starting collapsed)
  *
  * Empty sections are omitted by construction.
  */
@@ -50,10 +52,12 @@ fun groupChatHistory(
     val sorted = items.sortedByDescending { it.lastMessageAtMillis }
     val pinned = mutableListOf<ChatHistoryItem>()
     val active = mutableListOf<ChatHistoryItem>()
+    val snoozed = mutableListOf<ChatHistoryItem>()
     val archived = mutableListOf<ChatHistoryItem>()
     for (item in sorted) {
         when {
             item.isArchived -> archived += item
+            item.isSnoozed -> snoozed += item
             item.isPinned -> pinned += item
             else -> active += item
         }
@@ -107,6 +111,17 @@ fun groupChatHistory(
                     defaultCollapsed = false,
                 )
         }
+    }
+
+    if (snoozed.isNotEmpty()) {
+        groups +=
+            ChatHistoryGroup(
+                label = "Snoozed",
+                items = snoozed,
+                kind = ChatHistoryGroupKind.SNOOZED,
+                collapsible = true,
+                defaultCollapsed = true,
+            )
     }
 
     if (archived.isNotEmpty()) {

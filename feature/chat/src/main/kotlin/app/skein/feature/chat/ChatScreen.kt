@@ -45,6 +45,7 @@ import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.ImportService
 import app.skein.core.model.NewDocument
+import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
 import app.skein.feature.chat.drafts.DraftComposerState
 import app.skein.feature.chat.drafts.DraftLoadState
@@ -105,6 +106,11 @@ public fun ChatScreen(
     onManageModels: (() -> Unit)? = null,
     findOpen: Boolean = false,
     onFindOpenChange: ((Boolean) -> Unit)? = null,
+    threadSuggest: (suspend (String) -> List<ThreadRefSuggestion>)? = null,
+    insertedText: Pair<Int, String>? = null,
+    onEditAndFork: ((messageId: String) -> Unit)? = null,
+    onBranchFromMessage: ((messageId: String) -> Unit)? = null,
+    spaceId: PersonaId? = null,
     presentation: ChatViewModel? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -212,6 +218,12 @@ public fun ChatScreen(
                 onCitationTap = viewModel::onCitationTap,
                 findQuery = if (isFindOpen) findQuery else "",
                 activeFindMatch = activeFindMatch,
+                latestActivitySteps = viewModel.latestActivitySteps,
+                onEditAndFork = onEditAndFork,
+                onBranchFromMessage = onBranchFromMessage,
+                vaultRepository = vaultRepository,
+                spaceId = spaceId,
+                onOpenSource = onOpenSource,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
@@ -243,6 +255,8 @@ public fun ChatScreen(
                     queuedFollowUps = viewModel.queuedFollowUps,
                     onCancelQueuedFollowUp = viewModel::cancelQueuedFollowUp,
                     onSendQueuedFollowUp = viewModel::sendQueuedFollowUpNow,
+                    threadSuggest = threadSuggest,
+                    insertedText = insertedText,
                     modifier = Modifier.fillMaxWidth(),
                     controls = {
                         contextChip()

@@ -51,14 +51,17 @@ import app.skein.core.navigation.SkeinKey
 import app.skein.core.navigation.TransientKey
 import app.skein.core.navigation.TransientKind
 import app.skein.core.navigation.contentKey
+import app.skein.feature.chat.ChatBranching
 import app.skein.feature.chat.ChatKnowledge
 import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatModelStatus
+import app.skein.feature.chat.ChatRightPanel
 import app.skein.feature.chat.ChatScreen
 import app.skein.feature.chat.ChatThreadMetadata
 import app.skein.feature.chat.ChatTurnController
-import app.skein.feature.chat.ContextPanel
 import app.skein.feature.chat.SendPipeline
+import app.skein.feature.chat.SideChatDialog
+import app.skein.feature.chat.ThreadRefSuggestion
 import app.skein.feature.chat.drafts.SessionDraftStore
 import app.skein.feature.chat.drafts.rememberDraftComposerState
 import app.skein.feature.editor.autocomplete.Suggestion
@@ -81,6 +84,10 @@ import app.skein.feature.shell.host.rememberEntryDocument
 import app.skein.feature.shell.layout.SkeinNavContainer
 import app.skein.feature.shell.layout.SkeinPosture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -113,6 +120,10 @@ class ChatEntryDeps(
     val onManageModels: (() -> Unit)? = null,
     /** Requests the shared confirmation dialog; never deletes directly. Null hides Delete. */
     val onDelete: ((DocId) -> Unit)? = null,
+    /** Requests the chat rename dialog. Null hides Rename. */
+    val onRenameChat: ((DocId) -> Unit)? = null,
+    /** Requests the chat snooze dialog. Null hides Snooze. */
+    val onSnoozeChat: ((DocId) -> Unit)? = null,
 )
 
 /**
@@ -122,6 +133,11 @@ class ChatEntryDeps(
  */
 class ChatHandoff {
     private val pending = ConcurrentHashMap<String, String>()
+    private val pendingDrafts = ConcurrentHashMap<String, String>()
+    private val _draftSignal = MutableStateFlow(0)
+
+    /** Incremented each time [putDraft] is called so already-open routes react immediately. */
+    val draftSignal: StateFlow<Int> = _draftSignal.asStateFlow()
 
     internal fun put(
         chatId: String,
@@ -131,6 +147,17 @@ class ChatHandoff {
     }
 
     internal fun take(chatId: String): String? = pending.remove(chatId)
+
+    /** Pre-fills the composer without sending (used by Edit & fork and local `/` skills). */
+    fun putDraft(
+        targetId: String,
+        text: String,
+    ) {
+        pendingDrafts[targetId] = text
+        _draftSignal.value = _draftSignal.value + 1
+    }
+
+    internal fun takeDraft(targetId: String): String? = pendingDrafts.remove(targetId)
 }
 
 object ChatEntryTestTags {
@@ -244,6 +271,7 @@ private fun ChatRoute(
     val deleteDisabledReason = if (deleteRequest != null) rememberChatDeleteDisabledReason(deps.turns, rawId) else null
     val isPinned = isStoredChat && ChatThreadMetadata.isPinned(document.document)
     val isArchived = isStoredChat && ChatThreadMetadata.isArchived(document.document)
+    val isSnoozed = isStoredChat && ChatThreadMetadata.isSnoozed(document.document, deps.knowledge.clock())
     val chatModelId = if (isStoredChat) ChatThreadMetadata.modelId(document.document) else null
     val chatModels =
         remember(deps.availableModels, chatModelId) {
@@ -267,6 +295,53 @@ private fun ChatRoute(
             findOpen = true
         }
     }
+    var activeSideChatId by remember(rawId) { mutableStateOf<DocId?>(null) }
+    var lastSideRequest by remember(rawId) { mutableIntStateOf(shell.sideChatRequest) }
+    val openSideChat: () -> Unit = {
+        if (isStoredChat) {
+            scope.launch {
+                runCatching { ChatBranching.createSideChat(repository, rawId) }.getOrNull()?.let { side ->
+                    activeSideChatId = side.id
+                }
+            }
+        }
+    }
+    LaunchedEffect(shell.sideChatRequest) {
+        if (shell.sideChatRequest != lastSideRequest) {
+            lastSideRequest = shell.sideChatRequest
+            openSideChat()
+        }
+    }
+    var insertSeq by remember(rawId) { mutableIntStateOf(0) }
+    var insertedText by remember(rawId) { mutableStateOf<Pair<Int, String>?>(null) }
+    val draftSignal by deps.handoff.draftSignal.collectAsState()
+    LaunchedEffect(rawId, draftSignal) {
+        deps.handoff.takeDraft(rawId)?.let { prefill ->
+            insertSeq++
+            insertedText = insertSeq to prefill
+        }
+    }
+    val threadSuggest: suspend (String) -> List<ThreadRefSuggestion> =
+        remember(repository, rawId) {
+            { query ->
+                val needle = query.trim().lowercase()
+                val chats =
+                    repository
+                        .observeTimeline(TimelineFilter(kinds = setOf(DocumentKind.CHAT)), limit = 60)
+                        .first()
+                chats
+                    .filter { it.id != rawId && !ChatThreadMetadata.isArchived(it) }
+                    .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
+                    .take(8)
+                    .map {
+                        ThreadRefSuggestion(
+                            id = it.id,
+                            title = it.title.ifBlank { UNTITLED_CHAT },
+                            isSideChat = ChatThreadMetadata.parentChatId(it) != null,
+                        )
+                    }
+            }
+        }
     ChatScreen(
         docId = rawId,
         vaultRepository = repository,
@@ -294,6 +369,36 @@ private fun ChatRoute(
         onManageModels = deps.onManageModels,
         findOpen = findOpen,
         onFindOpenChange = { findOpen = it },
+        threadSuggest = if (isStoredChat) threadSuggest else null,
+        insertedText = insertedText,
+        onEditAndFork =
+            if (isStoredChat) {
+                { messageId ->
+                    scope.launch {
+                        runCatching { ChatBranching.forkBeforeForEdit(repository, rawId, messageId) }
+                            .getOrNull()
+                            ?.let { (forked, originalText) ->
+                                deps.handoff.putDraft(forked.id, originalText)
+                                shell.open(forked)
+                            }
+                    }
+                }
+            } else {
+                null
+            },
+        onBranchFromMessage =
+            if (isStoredChat) {
+                { messageId ->
+                    scope.launch {
+                        runCatching { ChatBranching.forkUpTo(repository, rawId, messageId) }
+                            .getOrNull()
+                            ?.let { forked -> shell.open(forked) }
+                    }
+                }
+            } else {
+                null
+            },
+        spaceId = document.document.personaId,
         tabletopHinge = (LocalSkeinWindowLayout.current.posture as? SkeinPosture.Tabletop)?.hinge,
         contextChip = {
             if (chatId != null) {
@@ -340,7 +445,18 @@ private fun ChatRoute(
                             onDelete = { requestChatDelete(rawId, deps.turns, deleteRequest) },
                             isPinned = isPinned,
                             isArchived = isArchived,
+                            isSnoozed = isSnoozed,
+                            onSideChat = openSideChat,
                             onFindInChat = { findOpen = true },
+                            onForkChat = {
+                                scope.launch {
+                                    runCatching { ChatBranching.forkUpTo(repository, rawId, null) }
+                                        .getOrNull()
+                                        ?.let { forked -> shell.open(forked) }
+                                }
+                            },
+                            onRename = deps.onRenameChat?.let { fn -> { fn(rawId) } },
+                            onSnooze = deps.onSnoozeChat?.let { fn -> { fn(rawId) } },
                             onTogglePin = {
                                 scope.launch {
                                     runCatching { ChatThreadMetadata.setPinned(repository, rawId, !isPinned) }
@@ -358,6 +474,21 @@ private fun ChatRoute(
             }
         },
     )
+    activeSideChatId?.let { sideId ->
+        SideChatDialog(
+            sideChatId = sideId,
+            vaultRepository = repository,
+            sendPipeline = pipeline,
+            onOpenSource = sources,
+            onAddToParent = { summary ->
+                insertSeq++
+                insertedText = insertSeq to summary
+            },
+            onDismiss = { activeSideChatId = null },
+            turnController = deps.turns,
+            modelStatus = deps.modelStatus,
+        )
+    }
 }
 
 /** CHAT_UX_SPEC.md §11.3: the no-model card; the one next action is Models (AL-09b's destination). */
@@ -425,10 +556,18 @@ private fun ChatInspector(
     var saveFailed by remember(key.chatId) { mutableStateOf(false) }
     val sources: (DocId) -> Unit =
         remember(key.chatId) { { docId -> shell.navigate { openSource(it, key.chatId, docId) } } }
+    val spaceNotes by remember(deps.repository, document.document.personaId) {
+        deps.repository.observeTimeline(
+            TimelineFilter(personaId = document.document.personaId, kinds = setOf(DocumentKind.NOTE)),
+            limit = 40,
+        )
+    }.collectAsState(emptyList())
     Column(Modifier.fillMaxSize().testTag(ChatEntryTestTags.INSPECTOR)) {
         shell.EntryTopBar(key, "Context")
-        ContextPanel(
+        ChatRightPanel(
             items = items,
+            activitySteps = outcome?.activitySteps.orEmpty(),
+            spaceNotes = spaceNotes,
             onOpenSource = sources,
             knowledgeEnabled = knowledgeEnabled,
             hasTurn = outcome != null,
@@ -452,7 +591,7 @@ private fun ChatInspector(
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }
 }
@@ -474,6 +613,8 @@ fun rememberChatHistory(
     locale: Locale = LocalLocale.current.platformLocale,
     now: () -> Long = System::currentTimeMillis,
     onDelete: ((DocId) -> Unit)? = null,
+    onRename: ((DocId) -> Unit)? = null,
+    onSnooze: ((DocId) -> Unit)? = null,
     turns: ChatTurnController? = null,
     spaces: List<Persona> = emptyList(),
 ): List<ChatHistoryItem> {
@@ -484,33 +625,39 @@ fun rememberChatHistory(
     val spaceNames = remember(spaces) { spaces.associate { it.id to it.name } }
     val open = shell.nav.stack(Destination.CHAT).firstNotNullOfOrNull { (it as? ChatKey)?.chatId?.value }
     val nowMillis = now()
-    return chats.map { chat ->
-        key(chat.id) {
-            val disabledReason = if (onDelete != null) rememberChatDeleteDisabledReason(turns, chat.id) else null
-            val pinned = ChatThreadMetadata.isPinned(chat)
-            val archived = ChatThreadMetadata.isArchived(chat)
-            ChatHistoryItem(
-                id = chat.id,
-                title = chat.title.ifBlank { UNTITLED_CHAT },
-                lastMessageAtMillis = chat.updatedAt,
-                timeLabel = chatTimeLabel(chat.updatedAt, nowMillis, zone, locale),
-                isSelected = chat.id == open,
-                spaceId = chat.personaId,
-                spaceName = chat.personaId?.let(spaceNames::get),
-                isPinned = pinned,
-                isArchived = archived,
-                onOpen = { shell.open(chat) },
-                onTogglePin = {
-                    scope.launch { runCatching { ChatThreadMetadata.setPinned(repository, chat.id, !pinned) } }
-                },
-                onToggleArchive = {
-                    scope.launch { runCatching { ChatThreadMetadata.setArchived(repository, chat.id, !archived) } }
-                },
-                onDelete = onDelete?.let { request -> { requestChatDelete(chat.id, turns, request) } },
-                deleteDisabledReason = disabledReason,
-            )
+    return chats
+        .filter { ChatThreadMetadata.parentChatId(it) == null }
+        .map { chat ->
+            key(chat.id) {
+                val disabledReason = if (onDelete != null) rememberChatDeleteDisabledReason(turns, chat.id) else null
+                val pinned = ChatThreadMetadata.isPinned(chat)
+                val archived = ChatThreadMetadata.isArchived(chat)
+                val snoozed = ChatThreadMetadata.isSnoozed(chat, nowMillis)
+                ChatHistoryItem(
+                    id = chat.id,
+                    title = chat.title.ifBlank { UNTITLED_CHAT },
+                    lastMessageAtMillis = chat.updatedAt,
+                    timeLabel = chatTimeLabel(chat.updatedAt, nowMillis, zone, locale),
+                    isSelected = chat.id == open,
+                    spaceId = chat.personaId,
+                    spaceName = chat.personaId?.let(spaceNames::get),
+                    isPinned = pinned,
+                    isArchived = archived,
+                    isSnoozed = snoozed,
+                    onOpen = { shell.open(chat) },
+                    onTogglePin = {
+                        scope.launch { runCatching { ChatThreadMetadata.setPinned(repository, chat.id, !pinned) } }
+                    },
+                    onSnooze = onSnooze?.let { request -> { request(chat.id) } },
+                    onToggleArchive = {
+                        scope.launch { runCatching { ChatThreadMetadata.setArchived(repository, chat.id, !archived) } }
+                    },
+                    onRename = onRename?.let { request -> { request(chat.id) } },
+                    onDelete = onDelete?.let { request -> { requestChatDelete(chat.id, turns, request) } },
+                    deleteDisabledReason = disabledReason,
+                )
+            }
         }
-    }
 }
 
 /** §12.3: Today and Yesterday → "9:41"; the previous 7 days → "Tue"; older → "3 Sep". */

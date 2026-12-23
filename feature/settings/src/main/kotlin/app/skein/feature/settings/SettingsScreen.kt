@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.ChatActivityDisplayMode
+import app.skein.core.designsystem.theme.SkeinColorPreset
+import app.skein.core.designsystem.theme.SkeinDensityMode
 import app.skein.core.designsystem.theme.SkeinThemeMode
 import app.skein.core.navigation.SettingsCategory
 import app.skein.feature.shell.host.entryBottomPadding
@@ -36,9 +39,18 @@ import app.skein.feature.shell.host.entryBottomPadding
 fun AppearanceSection(
     themeMode: SkeinThemeMode,
     onThemeModeChange: (SkeinThemeMode) -> Unit,
+    colorPreset: SkeinColorPreset = SkeinColorPreset.ZINC,
+    onColorPresetChange: (SkeinColorPreset) -> Unit = {},
+    densityMode: SkeinDensityMode = SkeinDensityMode.COMFORTABLE,
+    onDensityModeChange: (SkeinDensityMode) -> Unit = {},
+    activityDisplayMode: ChatActivityDisplayMode = ChatActivityDisplayMode.SHOW_ALL,
+    onActivityDisplayModeChange: (ChatActivityDisplayMode) -> Unit = {},
 ) {
     SettingsSection(title = "Appearance") {
         ThemeModeRow(mode = themeMode, onModeChange = onThemeModeChange)
+        ColorPresetRow(preset = colorPreset, onPresetChange = onColorPresetChange)
+        DensityRow(density = densityMode, onDensityChange = onDensityModeChange)
+        ActivityLogModeRow(mode = activityDisplayMode, onModeChange = onActivityDisplayModeChange)
     }
 }
 
@@ -148,7 +160,16 @@ fun SettingsCategoryScreen(
             CategoryColumn(modifier) {
                 when (category) {
                     SettingsCategory.APPEARANCE ->
-                        AppearanceSection(themeMode = viewModel.themeMode, onThemeModeChange = viewModel::setThemeMode)
+                        AppearanceSection(
+                            themeMode = viewModel.themeMode,
+                            onThemeModeChange = viewModel::setThemeMode,
+                            colorPreset = viewModel.colorPreset,
+                            onColorPresetChange = viewModel::setColorPreset,
+                            densityMode = viewModel.densityMode,
+                            onDensityModeChange = viewModel::setDensityMode,
+                            activityDisplayMode = viewModel.activityDisplayMode,
+                            onActivityDisplayModeChange = viewModel::setActivityDisplayMode,
+                        )
                     SettingsCategory.PRIVACY_AND_SECURITY ->
                         PrivacyAndSecuritySection(
                             flagSecureEnabled = viewModel.flagSecureEnabled,

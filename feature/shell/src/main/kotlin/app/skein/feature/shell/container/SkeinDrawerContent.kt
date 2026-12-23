@@ -195,7 +195,10 @@ fun ChatHistoryGroupHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = SkeinSpacing.space8).weight(1f),
         )
-        if (collapsed || group.kind == ChatHistoryGroupKind.ARCHIVED) {
+        if (collapsed ||
+            group.kind == ChatHistoryGroupKind.ARCHIVED ||
+            group.kind == ChatHistoryGroupKind.SNOOZED
+        ) {
             Spacer(Modifier.size(SkeinSpacing.space8))
             Text(
                 text = group.items.size.toString(),
@@ -265,6 +268,13 @@ fun ChatHistoryRow(
                     SkeinAction(
                         label = if (item.isPinned) "Unpin" else "Pin",
                         icon = SkeinIcons.Pin,
+                        onClick = it,
+                    )
+                },
+                item.onSnooze?.let {
+                    SkeinAction(
+                        label = if (item.isSnoozed) "Wake thread" else "Snooze…",
+                        icon = SkeinIcons.Retry,
                         onClick = it,
                     )
                 },

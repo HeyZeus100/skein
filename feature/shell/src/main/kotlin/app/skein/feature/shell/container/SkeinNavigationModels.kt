@@ -33,9 +33,12 @@ data class ChatHistoryItem(
     val spaceName: String? = null,
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
+    val isSnoozed: Boolean = false,
     val onOpen: () -> Unit,
     /** Null hides the row's Pin/Unpin action. */
     val onTogglePin: (() -> Unit)? = null,
+    /** Null hides the row's Snooze… / Wake thread action. */
+    val onSnooze: (() -> Unit)? = null,
     /** Null hides the row's Archive/Unarchive action. */
     val onToggleArchive: (() -> Unit)? = null,
     /** Null hides the row's Rename… action (the dialogs are `OBJECT_LIFECYCLE_SPEC.md` LC-22's). */

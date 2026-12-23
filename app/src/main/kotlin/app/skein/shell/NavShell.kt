@@ -23,7 +23,10 @@ import androidx.compose.ui.Modifier
 import app.skein.BuildConfig
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.inference.models.DeleteOutcome
+import app.skein.core.model.DocumentKind
+import app.skein.core.model.NewDocument
 import app.skein.core.model.PersonaService
+import app.skein.core.model.TimelineFilter
 import app.skein.core.navigation.ChatKey
 import app.skein.core.navigation.Destination
 import app.skein.core.navigation.NewChatKey
@@ -32,10 +35,12 @@ import app.skein.core.navigation.SettingsCategory
 import app.skein.core.navigation.SettingsCategoryKey
 import app.skein.core.navigation.SkeinId
 import app.skein.core.navigation.destination
+import app.skein.feature.chat.ChatBranching
 import app.skein.feature.chat.ChatKnowledge
 import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatModelStatus
 import app.skein.feature.chat.ChatThreadMetadata
+import app.skein.feature.chat.LocalSkills
 import app.skein.feature.chat.entries.ChatDetailPlaceholder
 import app.skein.feature.chat.entries.ChatEntry
 import app.skein.feature.chat.entries.ChatEntryDeps
@@ -63,6 +68,7 @@ import app.skein.feature.shell.host.SkeinShellState
 import app.skein.feature.shell.host.SkeinWorkspaceHost
 import app.skein.feature.shell.host.SkeinWorkspaceState
 import app.skein.feature.shell.host.navKindsOf
+import app.skein.feature.shell.host.open
 import app.skein.feature.shell.host.vaultSearch
 import app.skein.models.ModelImportOutcome
 import app.skein.models.ModelImportState
@@ -88,6 +94,7 @@ internal fun NavShell(
 ) {
     val active = workspace.activeShell
     val deletions = rememberDocumentDeletion(session, listOf(workspace.primary, workspace.secondary), deletionNotices)
+    val threadActions = rememberChatThreadActions(session.repository)
     val modelRevision = remember(session.models) { mutableIntStateOf(0) }
     val allSpaces by remember(session.personaService) {
         session.personaService.observeAll()
@@ -99,6 +106,8 @@ internal fun NavShell(
                 session.repository,
                 active,
                 onDelete = deletions.coordinator::request,
+                onRename = threadActions::requestRename,
+                onSnooze = threadActions::requestSnooze,
                 turns = session.models?.turns,
                 spaces = allSpaces,
             )
@@ -120,6 +129,7 @@ internal fun NavShell(
             },
             knowledgePreparation = knowledgePreparation,
             deletionServices = deletions,
+            threadActionsState = threadActions,
         )
     }
 }
@@ -141,9 +151,11 @@ internal fun NavShell(
     knowledgePreparation: Flow<KnowledgePreparation> = flowOf(KnowledgePreparation()),
     modelRevision: MutableIntState = remember(session.models) { mutableIntStateOf(0) },
     deletionServices: DocumentDeletionServices? = null,
+    threadActionsState: ChatThreadActionsState? = null,
 ) {
     val deletions =
         deletionServices ?: rememberDocumentDeletion(session, listOf(shell), remember { DocumentDeleteNotices() })
+    val threadActions = threadActionsState ?: rememberChatThreadActions(session.repository)
     val personas = session.personaService
     val knowledge =
         remember(session, knowledgePreparation, deletions) {
@@ -164,6 +176,8 @@ internal fun NavShell(
             session.repository,
             shell,
             onDelete = deletions.coordinator::request,
+            onRename = threadActions::requestRename,
+            onSnooze = threadActions::requestSnooze,
             turns = session.models?.turns,
             spaces = allSpaces,
         )
@@ -211,6 +225,8 @@ internal fun NavShell(
             onSelectDefaultModel = modelsDeps.onSetDefault,
             onManageModels = { shell.navigate { switchTo(it, Destination.MODELS) } },
             onDelete = deletions.coordinator::request,
+            onRenameChat = threadActions::requestRename,
+            onSnoozeChat = threadActions::requestSnooze,
         )
     val folderImport = rememberFolderImportControls(personas)
     val settings =
@@ -228,9 +244,33 @@ internal fun NavShell(
         } else {
             null
         }
+    val skillNotes by remember(session.repository) {
+        session.repository.observeTimeline(TimelineFilter(kinds = setOf(DocumentKind.NOTE)), limit = 200)
+    }.collectAsState(emptyList())
+    val localSkills = remember(skillNotes) { LocalSkills.parseAll(skillNotes) }
     val commands =
-        remember(shell, session.repository, activeChatId) {
+        remember(shell, session.repository, activeChatId, localSkills, handoff, threadActions) {
             buildList {
+                localSkills.forEach { skill ->
+                    add(
+                        SkeinCommand(
+                            id = "skill-${skill.docId}",
+                            slash = skill.slash,
+                            title = skill.title,
+                            description = skill.description,
+                            icon = SkeinIcons.AiOutput,
+                            onRun = {
+                                if (activeChatId != null) {
+                                    handoff.putDraft(activeChatId, skill.promptTemplate)
+                                } else {
+                                    val draftId = SkeinId.random()
+                                    handoff.putDraft(draftId.value, skill.promptTemplate)
+                                    shell.navigate { goTo(it, NewChatKey(draftId)) }
+                                }
+                            },
+                        ),
+                    )
+                }
                 add(
                     SkeinCommand(
                         id = "new-chat",
@@ -252,6 +292,32 @@ internal fun NavShell(
                     ),
                 )
                 if (activeChatId != null) {
+                    add(
+                        SkeinCommand(
+                            id = "side-chat",
+                            slash = "/side",
+                            title = "Side chat",
+                            description = "Open a scratch sub-chat linked to this conversation",
+                            icon = SkeinIcons.Chat,
+                            onRun = { shell.requestSideChat() },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "fork-chat",
+                            slash = "/fork",
+                            title = "Branch chat",
+                            description = "Fork this conversation into a new branch",
+                            icon = SkeinIcons.NewChat,
+                            onRun = {
+                                commandScope.launch {
+                                    runCatching { ChatBranching.forkUpTo(session.repository, activeChatId, null) }
+                                        .getOrNull()
+                                        ?.let { forked -> shell.open(forked) }
+                                }
+                            },
+                        ),
+                    )
                     add(
                         SkeinCommand(
                             id = "find-in-chat",
@@ -281,6 +347,26 @@ internal fun NavShell(
                                     }
                                 }
                             },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "rename-chat",
+                            slash = "/rename",
+                            title = "Rename chat",
+                            description = "Give this conversation a new title",
+                            icon = SkeinIcons.Rename,
+                            onRun = { threadActions.requestRename(activeChatId) },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "snooze-chat",
+                            slash = "/snooze",
+                            title = "Snooze chat",
+                            description = "Defer this conversation to the Snoozed group",
+                            icon = SkeinIcons.Retry,
+                            onRun = { threadActions.requestSnooze(activeChatId) },
                         ),
                     )
                     add(
@@ -326,6 +412,30 @@ internal fun NavShell(
                         ),
                     )
                 }
+                add(
+                    SkeinCommand(
+                        id = "create-skill",
+                        slash = "/create-skill",
+                        title = "Create skill note",
+                        description = "Add a local Markdown slash-command skill in Knowledge",
+                        icon = SkeinIcons.AiOutput,
+                        onRun = {
+                            commandScope.launch {
+                                runCatching {
+                                    session.repository.createDocument(
+                                        NewDocument(
+                                            kind = DocumentKind.NOTE,
+                                            title = LocalSkills.STARTER_SKILL_TITLE,
+                                            bodyMd = LocalSkills.STARTER_SKILL_BODY,
+                                            personaId = shell.nav.space?.value,
+                                            frontmatter = LocalSkills.STARTER_SKILL_FRONTMATTER,
+                                        ),
+                                    )
+                                }.getOrNull()?.let { created -> shell.open(created) }
+                            }
+                        },
+                    ),
+                )
                 add(
                     SkeinCommand(
                         id = "models",
@@ -391,7 +501,10 @@ internal fun NavShell(
         spaces = rememberSpaces(personas, shell),
         search = remember(session) { vaultSearch(session.repository) },
         commands = commands,
-        overlay = { DocumentDeleteUi(deletions.coordinator) },
+        overlay = {
+            DocumentDeleteUi(deletions.coordinator)
+            ChatThreadActionsUi(threadActions)
+        },
         detailPlaceholder = { destination ->
             when (destination) {
                 Destination.CHAT -> ChatDetailPlaceholder(shell, chat)

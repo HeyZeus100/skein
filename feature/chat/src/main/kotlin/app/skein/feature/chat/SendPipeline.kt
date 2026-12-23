@@ -114,6 +114,7 @@ public data class TurnOutcome(
     val generationSkipped: Boolean = false,
     val persona: Persona? = null,
     val modelId: ModelId? = null,
+    val activitySteps: List<TurnActivityStep> = emptyList(),
 )
 
 /**
@@ -382,7 +383,34 @@ public class SendPipeline(
                     } else {
                         null
                     }
-                val retrieved =
+                val activitySteps = mutableListOf<TurnActivityStep>()
+                val threadRefStart = System.nanoTime()
+                val threadRefPassages =
+                    runCatching {
+                        resolveThreadReferencePassages(
+                            vaultRepository,
+                            chatDocId,
+                            text,
+                        )
+                    }.getOrDefault(emptyList())
+                if (threadRefPassages.isNotEmpty()) {
+                    val threadRefMs = (System.nanoTime() - threadRefStart) / 1_000_000L
+                    activitySteps +=
+                        TurnActivityStep(
+                            label = "Referenced threads",
+                            detail =
+                                if (threadRefPassages.size == 1) {
+                                    "1 thread"
+                                } else {
+                                    "${threadRefPassages.size} threads"
+                                },
+                            durationMs = threadRefMs,
+                            succeeded = true,
+                            sources = threadRefPassages.map { it.docTitle }.distinct(),
+                        )
+                }
+                val retrievalStart = System.nanoTime()
+                val knowledgeRetrieved =
                     if (contextRequest != null) {
                         checkNotNull(contextualService).retrieveContext(contextRequest).evidence
                     } else if (answerScope == AnswerScope.KNOWLEDGE) {
@@ -390,6 +418,26 @@ public class SendPipeline(
                     } else {
                         emptyList()
                     }
+                val retrieved = threadRefPassages + knowledgeRetrieved
+                if (answerScope == AnswerScope.KNOWLEDGE) {
+                    val retrievalMs = (System.nanoTime() - retrievalStart) / 1_000_000L
+                    val uniqueDocs = knowledgeRetrieved.map { it.docTitle }.distinct()
+                    activitySteps +=
+                        TurnActivityStep(
+                            label = "Searched Knowledge",
+                            detail =
+                                if (knowledgeRetrieved.isEmpty()) {
+                                    "no matching notes"
+                                } else {
+                                    val docsWord = if (uniqueDocs.size == 1) "note" else "notes"
+                                    val passWord = if (knowledgeRetrieved.size == 1) "passage" else "passages"
+                                    "${uniqueDocs.size} $docsWord · ${knowledgeRetrieved.size} $passWord"
+                                },
+                            durationMs = retrievalMs,
+                            succeeded = knowledgeRetrieved.isNotEmpty(),
+                            sources = uniqueDocs,
+                        )
+                }
                 currentCoroutineContext().ensureActive()
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                 val params = turn.params
@@ -423,8 +471,11 @@ public class SendPipeline(
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
                 val noEvidence =
                     !contextCurrent ||
-                        answerScope == AnswerScope.KNOWLEDGE &&
-                        !retrievalService.acceptsEvidence(text, assembled.citations.values.toList())
+                        (
+                            answerScope == AnswerScope.KNOWLEDGE &&
+                                threadRefPassages.isEmpty() &&
+                                !retrievalService.acceptsEvidence(text, assembled.citations.values.toList())
+                        )
                 // A supporting tail chunk can be removed by either budget pass.
                 // An application-owned abstention uses no sources or model prompt.
                 val finalAssembly =
@@ -446,7 +497,8 @@ public class SendPipeline(
                         assembled
                     }
                 if (preparationCancelled) throw CancellationException("prompt preparation cancelled")
-                val context = TurnPromptContext(turn, retrieved, finalAssembly, modelId, noEvidence)
+                val context =
+                    TurnPromptContext(turn, retrieved, finalAssembly, modelId, noEvidence, activitySteps.toList())
                 onContext(context)
                 if (noEvidence) {
                     val segments = listOf(Segment.Text(NO_KNOWLEDGE_EVIDENCE))

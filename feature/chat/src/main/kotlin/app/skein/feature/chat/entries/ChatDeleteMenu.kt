@@ -52,14 +52,19 @@ internal fun requestChatDelete(
     if (chatDeleteDisabledReason(turns?.state(chatId)?.value?.turn) == null) request(chatId)
 }
 
-/** Stored chat overflow menu: Find in chat, Pin/Unpin, Archive/Unarchive, and Delete. */
+/** Stored chat overflow menu: Side chat, Find, Fork, Pin/Unpin, Archive/Unarchive, Rename, Snooze, and Delete. */
 @Composable
 internal fun ChatDeleteMenu(
     disabledReason: String?,
     onDelete: () -> Unit,
     isPinned: Boolean = false,
     isArchived: Boolean = false,
+    isSnoozed: Boolean = false,
+    onSideChat: (() -> Unit)? = null,
     onFindInChat: (() -> Unit)? = null,
+    onForkChat: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onSnooze: (() -> Unit)? = null,
     onTogglePin: (() -> Unit)? = null,
     onToggleArchive: (() -> Unit)? = null,
 ) {
@@ -68,12 +73,29 @@ internal fun ChatDeleteMenu(
     val enabled = disabledReason == null
     val deleteColor =
         if (enabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    val hasPrimaryActions = onFindInChat != null || onTogglePin != null || onToggleArchive != null
+    val hasPrimaryActions =
+        onSideChat != null ||
+            onFindInChat != null ||
+            onForkChat != null ||
+            onRename != null ||
+            onSnooze != null ||
+            onTogglePin != null ||
+            onToggleArchive != null
     Box(Modifier.skeinMenuAnchor(anchor)) {
         EntryAction(SkeinIcons.More, "Chat options", Modifier.testTag(ChatEntryTestTags.DELETE_MENU)) {
             expanded = true
         }
         SkeinDropdownMenu(expanded, { expanded = false }, anchor.boundsInWindow) {
+            onSideChat?.let { openSide ->
+                DropdownMenuItem(
+                    text = { Text("Side chat", style = MaterialTheme.typography.bodyLarge) },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Chat), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        openSide()
+                    },
+                )
+            }
             onFindInChat?.let { find ->
                 DropdownMenuItem(
                     text = { Text("Find in chat", style = MaterialTheme.typography.bodyLarge) },
@@ -81,6 +103,26 @@ internal fun ChatDeleteMenu(
                     onClick = {
                         expanded = false
                         find()
+                    },
+                )
+            }
+            onForkChat?.let { fork ->
+                DropdownMenuItem(
+                    text = { Text("Branch chat", style = MaterialTheme.typography.bodyLarge) },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.NewChat), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        fork()
+                    },
+                )
+            }
+            onRename?.let { rename ->
+                DropdownMenuItem(
+                    text = { Text("Rename…", style = MaterialTheme.typography.bodyLarge) },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Rename), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        rename()
                     },
                 )
             }
@@ -96,6 +138,21 @@ internal fun ChatDeleteMenu(
                     onClick = {
                         expanded = false
                         toggle()
+                    },
+                )
+            }
+            onSnooze?.let { snooze ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (isSnoozed) "Wake thread" else "Snooze…",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Retry), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        snooze()
                     },
                 )
             }

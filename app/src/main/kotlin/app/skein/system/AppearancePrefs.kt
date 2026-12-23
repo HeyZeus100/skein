@@ -6,6 +6,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.skein.core.designsystem.theme.ChatActivityDisplayMode
+import app.skein.core.designsystem.theme.SkeinColorPreset
+import app.skein.core.designsystem.theme.SkeinDensityMode
 import app.skein.core.designsystem.theme.SkeinThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -21,17 +24,8 @@ private val Context.appearancePrefsDataStore: DataStore<Preferences> by preferen
 )
 
 /**
- * Persists the user's Settings › Appearance choice (bd `skein-l9oi`, spec
- * §8.1: "follows system, override in Settings"). Mirrors [SecurityPrefs]'
- * shape (a `Flow` in, a suspend setter out) so [MainActivity] and
- * `rememberSettingsViewModel` wire it the same way they already wire the
- * Security section.
- *
- * [SkeinThemeMode] itself has no natural DataStore representation, so it is
- * persisted as its enum name; an unrecognized or missing value (a fresh
- * install, or a future build removing a mode) falls back to [SkeinThemeMode.SYSTEM] —
- * the same "secure/sane default until proven otherwise" posture
- * `SecurityPrefs` uses for its own flags.
+ * Persists the user's Settings › Appearance choices: theme mode, colour
+ * preset, list row density, and chat activity log display mode.
  */
 class AppearancePrefs(
     private val context: Context,
@@ -44,9 +38,51 @@ class AppearancePrefs(
             } ?: DEFAULT_THEME_MODE
         }
 
+    /** Built-in colour preset (defaults to [SkeinColorPreset.ZINC]). */
+    val colorPreset: Flow<SkeinColorPreset> =
+        context.appearancePrefsDataStore.data.map { prefs ->
+            prefs[Keys.COLOR_PRESET]?.let { stored ->
+                runCatching { SkeinColorPreset.valueOf(stored) }.getOrDefault(DEFAULT_COLOR_PRESET)
+            } ?: DEFAULT_COLOR_PRESET
+        }
+
+    /** List row density preset (defaults to [SkeinDensityMode.COMFORTABLE]). */
+    val densityMode: Flow<SkeinDensityMode> =
+        context.appearancePrefsDataStore.data.map { prefs ->
+            prefs[Keys.DENSITY_MODE]?.let { stored ->
+                runCatching { SkeinDensityMode.valueOf(stored) }.getOrDefault(DEFAULT_DENSITY_MODE)
+            } ?: DEFAULT_DENSITY_MODE
+        }
+
+    /** Inline chat activity log mode (defaults to [ChatActivityDisplayMode.SHOW_ALL]). */
+    val activityDisplayMode: Flow<ChatActivityDisplayMode> =
+        context.appearancePrefsDataStore.data.map { prefs ->
+            prefs[Keys.ACTIVITY_DISPLAY_MODE]?.let { stored ->
+                runCatching { ChatActivityDisplayMode.valueOf(stored) }.getOrDefault(DEFAULT_ACTIVITY_DISPLAY_MODE)
+            } ?: DEFAULT_ACTIVITY_DISPLAY_MODE
+        }
+
     suspend fun setThemeMode(mode: SkeinThemeMode) {
         context.appearancePrefsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setColorPreset(preset: SkeinColorPreset) {
+        context.appearancePrefsDataStore.edit { prefs ->
+            prefs[Keys.COLOR_PRESET] = preset.name
+        }
+    }
+
+    suspend fun setDensityMode(density: SkeinDensityMode) {
+        context.appearancePrefsDataStore.edit { prefs ->
+            prefs[Keys.DENSITY_MODE] = density.name
+        }
+    }
+
+    suspend fun setActivityDisplayMode(mode: ChatActivityDisplayMode) {
+        context.appearancePrefsDataStore.edit { prefs ->
+            prefs[Keys.ACTIVITY_DISPLAY_MODE] = mode.name
         }
     }
 
@@ -60,9 +96,15 @@ class AppearancePrefs(
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val COLOR_PRESET = stringPreferencesKey("color_preset")
+        val DENSITY_MODE = stringPreferencesKey("density_mode")
+        val ACTIVITY_DISPLAY_MODE = stringPreferencesKey("activity_display_mode")
     }
 
     companion object {
         val DEFAULT_THEME_MODE = SkeinThemeMode.SYSTEM
+        val DEFAULT_COLOR_PRESET = SkeinColorPreset.ZINC
+        val DEFAULT_DENSITY_MODE = SkeinDensityMode.COMFORTABLE
+        val DEFAULT_ACTIVITY_DISPLAY_MODE = ChatActivityDisplayMode.SHOW_ALL
     }
 }

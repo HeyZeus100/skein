@@ -51,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -134,6 +135,8 @@ public fun ChatBottomBar(
     queuedFollowUps: List<QueuedFollowUp> = emptyList(),
     onCancelQueuedFollowUp: ((String) -> Unit)? = null,
     onSendQueuedFollowUp: ((String) -> Unit)? = null,
+    threadSuggest: (suspend (String) -> List<ThreadRefSuggestion>)? = null,
+    insertedText: Pair<Int, String>? = null,
     controls: @Composable RowScope.() -> Unit = {},
 ) {
     val window = LocalWindowInfo.current.containerDpSize
@@ -164,6 +167,40 @@ public fun ChatBottomBar(
     val composerValue = remember(composerState) { ComposerValue(composerState) }
     val writable = enabled && (composerState?.enabled ?: true)
     val scope = rememberCoroutineScope()
+    var lastInsertSeq by remember(composerState) { mutableStateOf(0) }
+    LaunchedEffect(insertedText) {
+        val (seq, textToInsert) = insertedText ?: return@LaunchedEffect
+        if (seq > lastInsertSeq && textToInsert.isNotBlank()) {
+            lastInsertSeq = seq
+            val existing = composerValue.value.text
+            val merged = if (existing.isBlank()) textToInsert else "$existing\n\n$textToInsert"
+            composerValue.value = TextFieldValue(merged, selection = TextRange(merged.length))
+        }
+    }
+    var threadSuggestions by remember { mutableStateOf<List<ThreadRefSuggestion>>(emptyList()) }
+    var activeThreadTrigger by remember { mutableStateOf<ThreadRefTrigger?>(null) }
+    val currentBeforeCursor =
+        composerValue.value.text.substring(
+            0,
+            composerValue.value.selection.end
+                .coerceIn(0, composerValue.value.text.length),
+        )
+    LaunchedEffect(currentBeforeCursor, threadSuggest) {
+        val suggest = threadSuggest
+        if (suggest == null) {
+            activeThreadTrigger = null
+            threadSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        val trigger = findThreadRefTrigger(currentBeforeCursor)
+        activeThreadTrigger = trigger
+        threadSuggestions =
+            if (trigger == null) {
+                emptyList()
+            } else {
+                runCatching { suggest(trigger.query) }.getOrDefault(emptyList())
+            }
+    }
 
     val host =
         remember(composerState) {
@@ -261,6 +298,27 @@ public fun ChatBottomBar(
                 .padding(top = SkeinSpacing.space12, bottom = SkeinSpacing.space4),
     ) {
         WikilinkAutocompletePopup(state = autocompleteState)
+        if (threadSuggestions.isNotEmpty() && activeThreadTrigger != null) {
+            val trigger = activeThreadTrigger!!
+            ThreadRefSuggestionsBar(
+                suggestions = threadSuggestions,
+                onSelect = { suggestion ->
+                    val text = composerValue.value.text
+                    val caret =
+                        composerValue.value.selection.end
+                            .coerceIn(trigger.start, text.length)
+                    val token = formatThreadReference(suggestion.title)
+                    val updated = text.substring(0, trigger.start) + token + text.substring(caret)
+                    composerValue.value =
+                        TextFieldValue(
+                            text = updated,
+                            selection = TextRange(trigger.start + token.length),
+                        )
+                    activeThreadTrigger = null
+                    threadSuggestions = emptyList()
+                },
+            )
+        }
         if (queuedFollowUps.isNotEmpty()) {
             Column(
                 modifier =

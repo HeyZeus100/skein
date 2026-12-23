@@ -11,6 +11,7 @@
 package app.skein.feature.chat
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +21,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.Placeholder
@@ -29,9 +35,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.core.designsystem.theme.rememberSkeinMarkdownStyle
 import app.skein.core.markdown.MarkdownAst
 import app.skein.core.markdown.render.MarkdownRenderer
+import app.skein.core.model.DocId
+import app.skein.core.model.DocumentKind
+import app.skein.core.model.PersonaId
+import app.skein.core.model.VaultRepository
+import kotlinx.coroutines.launch
 
 /** Test tag for [MarkdownWithCitations]' rendered text (per message/bubble id, see `MessageList`). */
 public fun assistantTextTestTag(messageId: String): String = "app.skein.feature.chat.AssistantBubble.$messageId"
@@ -206,22 +218,57 @@ public fun AssistantBubble(
     modifier: Modifier = Modifier,
     highlightQuery: String = "",
     activeMatchOccurrence: Int? = null,
+    vaultRepository: VaultRepository? = null,
+    spaceId: PersonaId? = null,
+    onOpenSource: ((DocId) -> Unit)? = null,
 ) {
+    val richBlocks = remember(message.displayText) { splitRichBlocks(message.displayText) }
+    val hasRichBlocks =
+        richBlocks.size > 1 || richBlocks.any { it !is RichBlock.Markdown }
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(8.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            MarkdownWithCitations(
-                messageId = message.id,
-                text = message.displayText,
-                citations = message.citations,
-                isExcerptExpanded = isExcerptExpanded,
-                onCitationTap = onCitationTap,
-                highlightQuery = highlightQuery,
-                activeMatchOccurrence = activeMatchOccurrence,
-            )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+            modifier = Modifier.padding(12.dp),
+        ) {
+            if (!hasRichBlocks) {
+                MarkdownWithCitations(
+                    messageId = message.id,
+                    text = (richBlocks.firstOrNull() as? RichBlock.Markdown)?.text ?: message.displayText,
+                    citations = message.citations,
+                    isExcerptExpanded = isExcerptExpanded,
+                    onCitationTap = onCitationTap,
+                    highlightQuery = highlightQuery,
+                    activeMatchOccurrence = activeMatchOccurrence,
+                )
+            } else {
+                richBlocks.forEachIndexed { index, block ->
+                    when (block) {
+                        is RichBlock.Markdown ->
+                            MarkdownWithCitations(
+                                messageId = if (index == 0) message.id else "${message.id}.$index",
+                                text = block.text,
+                                citations = message.citations,
+                                isExcerptExpanded = isExcerptExpanded,
+                                onCitationTap = onCitationTap,
+                                highlightQuery = highlightQuery,
+                                activeMatchOccurrence = activeMatchOccurrence,
+                            )
+                        is RichBlock.Mermaid -> MermaidCard(block)
+                        is RichBlock.Math -> MathBlockCard(block)
+                        is RichBlock.NoteEdit ->
+                            VaultNoteEditProposalBlock(
+                                proposal = block.proposal,
+                                vaultRepository = vaultRepository,
+                                spaceId = spaceId,
+                                onOpenSource = onOpenSource,
+                            )
+                    }
+                }
+            }
             if (message.interrupted) {
                 Text(
                     text = "Stopped",
@@ -232,6 +279,47 @@ public fun AssistantBubble(
             }
         }
     }
+}
+
+@Composable
+private fun VaultNoteEditProposalBlock(
+    proposal: ProposedNoteEdit,
+    vaultRepository: VaultRepository?,
+    spaceId: PersonaId?,
+    onOpenSource: ((DocId) -> Unit)?,
+) {
+    val scope = rememberCoroutineScope()
+    var originalBody by remember(proposal.noteTitle, vaultRepository) { mutableStateOf<String?>(null) }
+    var decision by remember(proposal) { mutableStateOf(NoteEditDecision.PENDING) }
+    var writtenDocId by remember(proposal) { mutableStateOf<DocId?>(null) }
+    LaunchedEffect(proposal.noteTitle, vaultRepository) {
+        val existing = vaultRepository?.findByTitle(proposal.noteTitle)
+        originalBody = existing?.takeIf { it.kind == DocumentKind.NOTE }?.bodyMd
+    }
+    NoteEditDiffCard(
+        proposal = proposal,
+        originalBody = originalBody,
+        decision = decision,
+        onApprove = {
+            val repo = vaultRepository
+            if (repo == null) {
+                decision = NoteEditDecision.FAILED
+            } else {
+                scope.launch {
+                    runCatching { applyProposedNoteEdit(repo, spaceId, proposal) }
+                        .onSuccess { doc ->
+                            writtenDocId = doc.id
+                            decision = NoteEditDecision.APPROVED
+                        }.onFailure {
+                            decision = NoteEditDecision.FAILED
+                        }
+                }
+            }
+        },
+        onReject = { decision = NoteEditDecision.REJECTED },
+        onOpenNote = onOpenSource,
+        writtenDocId = writtenDocId,
+    )
 }
 
 /**

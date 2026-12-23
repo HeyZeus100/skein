@@ -20,6 +20,9 @@ enum class SkeinThemeMode { SYSTEM, LIGHT, DARK }
 fun SkeinTheme(
     mode: SkeinThemeMode = SkeinThemeMode.SYSTEM,
     tokens: SkeinTokens = SkeinTokens(),
+    colorPreset: SkeinColorPreset = SkeinColorPreset.ZINC,
+    density: SkeinDensityMode = SkeinDensityMode.COMFORTABLE,
+    activityDisplayMode: ChatActivityDisplayMode = ChatActivityDisplayMode.SHOW_ALL,
     content: @Composable () -> Unit,
 ) {
     val useDarkTheme =
@@ -28,13 +31,15 @@ fun SkeinTheme(
             SkeinThemeMode.LIGHT -> false
             SkeinThemeMode.DARK -> true
         }
-    val colorScheme = if (useDarkTheme) SkeinColors.dark else SkeinColors.light
-    val extendedColors = if (useDarkTheme) SkeinColors.darkExtended else SkeinColors.lightExtended
+    val colorScheme = SkeinColors.colorScheme(useDarkTheme, colorPreset)
+    val extendedColors = SkeinColors.extendedColors(useDarkTheme, colorPreset)
 
     CompositionLocalProvider(
         LocalSkeinTokens provides tokens,
         LocalSkeinColors provides extendedColors,
         LocalSkeinEditorColors provides colorScheme.editorColors(),
+        LocalSkeinDensity provides density,
+        LocalChatActivityDisplayMode provides activityDisplayMode,
         // skein-xtov.23.5 (DS5, spec §8.3): the non-animation-API reduced-motion signal.
         LocalReducedMotion provides rememberSkeinReducedMotion(),
     ) {

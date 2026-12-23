@@ -137,6 +137,10 @@ class SkeinShellState internal constructor(
     var chatFindRequest: Int by mutableIntStateOf(0)
         private set
 
+    /** Content-free event counter for opening a Side chat anchored to the active chat. */
+    var sideChatRequest: Int by mutableIntStateOf(0)
+        private set
+
     /** A content-free, unsaved event for the container's composition-owned drawer. */
     internal var drawerCloseRequest: Int by mutableIntStateOf(0)
         private set
@@ -153,6 +157,10 @@ class SkeinShellState internal constructor(
 
     fun requestChatFind() {
         chatFindRequest++
+    }
+
+    fun requestSideChat() {
+        sideChatRequest++
     }
 
     /** External navigation must reveal its destination even when a drawer, search or sheet is open. */
@@ -191,6 +199,7 @@ class SkeinShellState internal constructor(
         searchOpen = false
         searchInitialQuery = ""
         chatFindRequest = 0
+        sideChatRequest = 0
         drawerCloseRequest = 0
     }
 
@@ -207,6 +216,7 @@ class SkeinShellState internal constructor(
         searchOpen = false
         searchInitialQuery = ""
         chatFindRequest = 0
+        sideChatRequest = 0
         drawerCloseRequest = 0
         stores.clearAll()
         collapsedLists = emptySet()

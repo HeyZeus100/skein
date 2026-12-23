@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import app.skein.core.designsystem.theme.ChatActivityDisplayMode
+import app.skein.core.designsystem.theme.SkeinColorPreset
+import app.skein.core.designsystem.theme.SkeinDensityMode
 import app.skein.core.designsystem.theme.SkeinThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -63,6 +66,12 @@ class SettingsViewModel(
     // that does nothing, never a half-wired toggle.
     themeModeFlow: Flow<SkeinThemeMode> = flowOf(DEFAULT_THEME_MODE),
     private val onSetThemeMode: suspend (SkeinThemeMode) -> Unit = {},
+    colorPresetFlow: Flow<SkeinColorPreset> = flowOf(DEFAULT_COLOR_PRESET),
+    private val onSetColorPreset: suspend (SkeinColorPreset) -> Unit = {},
+    densityModeFlow: Flow<SkeinDensityMode> = flowOf(DEFAULT_DENSITY_MODE),
+    private val onSetDensityMode: suspend (SkeinDensityMode) -> Unit = {},
+    activityDisplayModeFlow: Flow<ChatActivityDisplayMode> = flowOf(DEFAULT_ACTIVITY_DISPLAY_MODE),
+    private val onSetActivityDisplayMode: suspend (ChatActivityDisplayMode) -> Unit = {},
 ) {
     private var flagSecureEnabledState: Boolean by mutableStateOf(DEFAULT_FLAG_SECURE_ENABLED)
     private var idleTimeoutMinutesState: Int by mutableStateOf(DEFAULT_IDLE_TIMEOUT_MINUTES)
@@ -71,6 +80,9 @@ class SettingsViewModel(
     private var strongBoxUnavailableFallbackState: Boolean by mutableStateOf(DEFAULT_STRONGBOX_UNAVAILABLE_FALLBACK)
     private var vaultUnlockedState: Boolean by mutableStateOf(false)
     private var themeModeState: SkeinThemeMode by mutableStateOf(DEFAULT_THEME_MODE)
+    private var colorPresetState: SkeinColorPreset by mutableStateOf(DEFAULT_COLOR_PRESET)
+    private var densityModeState: SkeinDensityMode by mutableStateOf(DEFAULT_DENSITY_MODE)
+    private var activityDisplayModeState: ChatActivityDisplayMode by mutableStateOf(DEFAULT_ACTIVITY_DISPLAY_MODE)
 
     /** Mirrors `SecurityPrefs.flagSecureEnabled`. Defaults secure until the first emission arrives. */
     val flagSecureEnabled: Boolean get() = flagSecureEnabledState
@@ -93,6 +105,15 @@ class SettingsViewModel(
     /** Mirrors `AppearancePrefs.themeMode`. Defaults to `SYSTEM` until the first emission arrives. */
     val themeMode: SkeinThemeMode get() = themeModeState
 
+    /** Mirrors `AppearancePrefs.colorPreset`. Defaults to `ZINC`. */
+    val colorPreset: SkeinColorPreset get() = colorPresetState
+
+    /** Mirrors `AppearancePrefs.densityMode`. Defaults to `COMFORTABLE`. */
+    val densityMode: SkeinDensityMode get() = densityModeState
+
+    /** Mirrors `AppearancePrefs.activityDisplayMode`. Defaults to `SHOW_ALL`. */
+    val activityDisplayMode: ChatActivityDisplayMode get() = activityDisplayModeState
+
     init {
         scope.launch {
             flagSecureEnabledFlow.collect { enabled -> flagSecureEnabledState = enabled }
@@ -114,6 +135,15 @@ class SettingsViewModel(
         }
         scope.launch {
             themeModeFlow.collect { mode -> themeModeState = mode }
+        }
+        scope.launch {
+            colorPresetFlow.collect { preset -> colorPresetState = preset }
+        }
+        scope.launch {
+            densityModeFlow.collect { density -> densityModeState = density }
+        }
+        scope.launch {
+            activityDisplayModeFlow.collect { mode -> activityDisplayModeState = mode }
         }
     }
 
@@ -152,6 +182,21 @@ class SettingsViewModel(
         scope.launch { onSetThemeMode(mode) }
     }
 
+    fun setColorPreset(preset: SkeinColorPreset) {
+        colorPresetState = preset
+        scope.launch { onSetColorPreset(preset) }
+    }
+
+    fun setDensityMode(density: SkeinDensityMode) {
+        densityModeState = density
+        scope.launch { onSetDensityMode(density) }
+    }
+
+    fun setActivityDisplayMode(mode: ChatActivityDisplayMode) {
+        activityDisplayModeState = mode
+        scope.launch { onSetActivityDisplayMode(mode) }
+    }
+
     private companion object {
         const val DEFAULT_FLAG_SECURE_ENABLED = true
         const val DEFAULT_IDLE_TIMEOUT_MINUTES = 5
@@ -159,6 +204,9 @@ class SettingsViewModel(
         const val DEFAULT_LOCK_ON_BACKGROUND = false
         const val DEFAULT_STRONGBOX_UNAVAILABLE_FALLBACK = false
         val DEFAULT_THEME_MODE = SkeinThemeMode.SYSTEM
+        val DEFAULT_COLOR_PRESET = SkeinColorPreset.ZINC
+        val DEFAULT_DENSITY_MODE = SkeinDensityMode.COMFORTABLE
+        val DEFAULT_ACTIVITY_DISPLAY_MODE = ChatActivityDisplayMode.SHOW_ALL
     }
 }
 
@@ -183,6 +231,12 @@ fun rememberSettingsViewModel(
     // bd `skein-l9oi`: additive, defaulted — see [SettingsViewModel]'s ctor.
     themeModeFlow: Flow<SkeinThemeMode> = flowOf(SkeinThemeMode.SYSTEM),
     onSetThemeMode: suspend (SkeinThemeMode) -> Unit = {},
+    colorPresetFlow: Flow<SkeinColorPreset> = flowOf(SkeinColorPreset.ZINC),
+    onSetColorPreset: suspend (SkeinColorPreset) -> Unit = {},
+    densityModeFlow: Flow<SkeinDensityMode> = flowOf(SkeinDensityMode.COMFORTABLE),
+    onSetDensityMode: suspend (SkeinDensityMode) -> Unit = {},
+    activityDisplayModeFlow: Flow<ChatActivityDisplayMode> = flowOf(ChatActivityDisplayMode.SHOW_ALL),
+    onSetActivityDisplayMode: suspend (ChatActivityDisplayMode) -> Unit = {},
 ): SettingsViewModel {
     val scope = rememberCoroutineScope()
     return remember(
@@ -200,6 +254,12 @@ fun rememberSettingsViewModel(
         buildRecoveryExport,
         themeModeFlow,
         onSetThemeMode,
+        colorPresetFlow,
+        onSetColorPreset,
+        densityModeFlow,
+        onSetDensityMode,
+        activityDisplayModeFlow,
+        onSetActivityDisplayMode,
     ) {
         SettingsViewModel(
             scope = scope,
@@ -217,6 +277,12 @@ fun rememberSettingsViewModel(
             buildRecoveryExport = buildRecoveryExport,
             themeModeFlow = themeModeFlow,
             onSetThemeMode = onSetThemeMode,
+            colorPresetFlow = colorPresetFlow,
+            onSetColorPreset = onSetColorPreset,
+            densityModeFlow = densityModeFlow,
+            onSetDensityMode = onSetDensityMode,
+            activityDisplayModeFlow = activityDisplayModeFlow,
+            onSetActivityDisplayMode = onSetActivityDisplayMode,
         )
     }
 }

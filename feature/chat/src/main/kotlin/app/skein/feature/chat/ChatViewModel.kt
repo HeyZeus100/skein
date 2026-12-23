@@ -124,6 +124,9 @@ public class ChatViewModel(
     var queuedFollowUps: List<QueuedFollowUp> by mutableStateOf(emptyList())
         private set
 
+    var latestActivitySteps: List<TurnActivityStep> by mutableStateOf(emptyList())
+        private set
+
     private var localFollowUpSeq: Long = 0L
 
     val banner: ChatBanner
@@ -199,6 +202,7 @@ public class ChatViewModel(
                             streamingCitations = state.citations
                             controllerUserId = state.userMessageId
                             queuedFollowUps = state.queuedFollowUps
+                            state.outcome?.let { latestActivitySteps = it.activitySteps }
                             lastFailedText = null
                         }
                     }
@@ -220,6 +224,7 @@ public class ChatViewModel(
         turnState = null
         streamingCitations = emptyMap()
         queuedFollowUps = emptyList()
+        latestActivitySteps = emptyList()
         lastFailedText = null
         unansweredUserId = null
         controllerUserId = null
@@ -306,7 +311,11 @@ public class ChatViewModel(
                         }
                     }
                 }
-                val wasInterrupted = sendPipeline.lastOutcome.value?.interrupted == true
+                val outcome = sendPipeline.lastOutcome.value
+                if (outcome?.chatDocId == chatDocId) {
+                    latestActivitySteps = outcome.activitySteps
+                }
+                val wasInterrupted = outcome?.interrupted == true
                 turnState =
                     if (wasInterrupted) {
                         ChatTurnState.Interrupted(builder.toString())
