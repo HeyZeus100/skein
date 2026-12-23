@@ -36,6 +36,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.designsystem.theme.LocalSkeinColors
@@ -58,6 +59,8 @@ public fun MessageList(
     isExcerptExpanded: (messageId: String, marker: Int) -> Boolean,
     onCitationTap: (messageId: String, ChatCitation) -> Unit,
     modifier: Modifier = Modifier,
+    findQuery: String = "",
+    activeFindMatch: ChatFindMatch? = null,
 ) {
     // Restore by message identity, not the numeric index (new turns prepend in reverse layout).
     // Only a canonical id, an offset and a flag enter saved state; transcript text never does.
@@ -73,6 +76,14 @@ public fun MessageList(
             else -> null
         }
     val itemKeys = listOfNotNull(liveKey) + messages.asReversed().map { it.id }
+    LaunchedEffect(activeFindMatch) {
+        val match = activeFindMatch ?: return@LaunchedEffect
+        val targetIndex = itemKeys.indexOf(match.messageId)
+        if (targetIndex >= 0) {
+            position.following = targetIndex == 0
+            listState.animateScrollToItem(targetIndex)
+        }
+    }
     LaunchedEffect(itemKeys) {
         if (itemKeys.isEmpty()) return@LaunchedEffect
         val index = if (position.following) 0 else itemKeys.indexOf(position.messageId).coerceAtLeast(0)
@@ -155,16 +166,27 @@ public fun MessageList(
                                 } else {
                                     SentMessageState.SETTLED
                                 }
+                            val activeOccurrence =
+                                activeFindMatch?.takeIf { it.messageId == message.id }?.occurrenceInMessage
                             Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                                UserBubble(text = message.displayText, state = sentState)
+                                UserBubble(
+                                    text = message.displayText,
+                                    state = sentState,
+                                    highlightQuery = findQuery,
+                                    activeMatchOccurrence = activeOccurrence,
+                                )
                             }
                         }
                         Role.ASSISTANT -> {
+                            val activeOccurrence =
+                                activeFindMatch?.takeIf { it.messageId == message.id }?.occurrenceInMessage
                             Box(modifier = Modifier.align(Alignment.CenterStart)) {
                                 AssistantBubble(
                                     message = message,
                                     isExcerptExpanded = { marker -> isExcerptExpanded(message.id, marker) },
                                     onCitationTap = { citation -> onCitationTap(message.id, citation) },
+                                    highlightQuery = findQuery,
+                                    activeMatchOccurrence = activeOccurrence,
                                 )
                             }
                         }
@@ -203,14 +225,32 @@ public fun UserBubble(
     text: String,
     state: SentMessageState?,
     modifier: Modifier = Modifier,
+    highlightQuery: String = "",
+    activeMatchOccurrence: Int? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
     val containerColor =
         when (state) {
-            SentMessageState.QUEUED -> MaterialTheme.colorScheme.surfaceVariant
-            SentMessageState.PICKED_UP -> MaterialTheme.colorScheme.primaryContainer
+            SentMessageState.QUEUED -> colors.surfaceVariant
+            SentMessageState.PICKED_UP -> colors.primaryContainer
             // skein-xtov.23.2: boxed in its own colour so it stays distinct from the
             // unboxed assistant answer now that `surface` = the page (§6.3, §10.15).
             SentMessageState.SETTLED, null -> LocalSkeinColors.current.userMessageContainer
+        }
+    val rendered =
+        remember(text, highlightQuery, activeMatchOccurrence, colors) {
+            if (highlightQuery.isBlank()) {
+                AnnotatedString(text)
+            } else {
+                highlightSearchText(
+                    source = AnnotatedString(text),
+                    query = highlightQuery,
+                    highlightColor = colors.primaryContainer,
+                    activeColor = colors.primary,
+                    activeTextColor = colors.onPrimary,
+                    activeOccurrence = activeMatchOccurrence,
+                )
+            }
         }
     Surface(
         modifier = modifier.testTag(userBubbleTestTag(state)),
@@ -218,7 +258,7 @@ public fun UserBubble(
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp),
     ) {
         Text(
-            text = text,
+            text = rendered,
             style = MaterialTheme.typography.bodyMedium,
             color = LocalSkeinColors.current.onUserMessage,
             modifier = Modifier.padding(12.dp),

@@ -121,6 +121,11 @@ public class ChatViewModel(
     var streamingCitations: Map<Int, ChatCitation> by mutableStateOf(emptyMap())
         private set
 
+    var queuedFollowUps: List<QueuedFollowUp> by mutableStateOf(emptyList())
+        private set
+
+    private var localFollowUpSeq: Long = 0L
+
     val banner: ChatBanner
         get() {
             if (controller != null &&
@@ -193,6 +198,7 @@ public class ChatViewModel(
                             turnState = state.turn
                             streamingCitations = state.citations
                             controllerUserId = state.userMessageId
+                            queuedFollowUps = state.queuedFollowUps
                             lastFailedText = null
                         }
                     }
@@ -213,6 +219,7 @@ public class ChatViewModel(
         messages = emptyList()
         turnState = null
         streamingCitations = emptyMap()
+        queuedFollowUps = emptyList()
         lastFailedText = null
         unansweredUserId = null
         controllerUserId = null
@@ -299,12 +306,18 @@ public class ChatViewModel(
                         }
                     }
                 }
+                val wasInterrupted = sendPipeline.lastOutcome.value?.interrupted == true
                 turnState =
-                    if (sendPipeline.lastOutcome.value?.interrupted == true) {
+                    if (wasInterrupted) {
                         ChatTurnState.Interrupted(builder.toString())
                     } else {
                         ChatTurnState.Done
                     }
+                if (!wasInterrupted && queuedFollowUps.isNotEmpty()) {
+                    val next = queuedFollowUps.first()
+                    queuedFollowUps = queuedFollowUps.drop(1)
+                    send(next.text)
+                }
             } catch (e: InferenceException) {
                 // Kind only, never the prompt (spec §9). The Fold's first
                 // send failed with nothing at all in logcat, which is why
@@ -317,6 +330,38 @@ public class ChatViewModel(
                 streamingCitations = emptyMap()
             }
         }
+    }
+
+    /** Queues a follow-up while streaming (or sends immediately if the chat is idle). */
+    public fun queueFollowUp(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        if (!isGenerating) {
+            send(trimmed)
+            return
+        }
+        if (controller != null) {
+            controller.queueFollowUp(chatDocId, trimmed)
+        } else if (queuedFollowUps.size < MAX_LOCAL_QUEUED_FOLLOW_UPS) {
+            queuedFollowUps = queuedFollowUps + QueuedFollowUp(id = "local-${++localFollowUpSeq}", text = trimmed)
+        }
+    }
+
+    /** Removes a pending follow-up from the queue. */
+    public fun cancelQueuedFollowUp(id: String) {
+        if (controller != null) {
+            controller.cancelQueuedFollowUp(chatDocId, id)
+        } else {
+            queuedFollowUps = queuedFollowUps.filterNot { it.id == id }
+        }
+    }
+
+    /** Sends a queued follow-up immediately once the chat is no longer generating (e.g., after Stop). */
+    public fun sendQueuedFollowUpNow(id: String) {
+        if (isGenerating) return
+        val item = queuedFollowUps.firstOrNull { it.id == id } ?: return
+        cancelQueuedFollowUp(id)
+        send(item.text)
     }
 
     /** Cancel button while generating (spec §8.4). Forwards to [SendPipeline.cancel]; does not touch [messages]. */
@@ -419,5 +464,6 @@ public class ChatViewModel(
         const val EXCERPT_LABEL_LENGTH = 40
         const val THINKING_TICK_MS = 200L
         const val NANOS_PER_MILLI = 1_000_000L
+        const val MAX_LOCAL_QUEUED_FOLLOW_UPS = 5
     }
 }

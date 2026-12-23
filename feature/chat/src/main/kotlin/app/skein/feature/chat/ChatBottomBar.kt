@@ -29,6 +29,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,10 +39,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +74,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.icons.SkeinIcons
@@ -92,7 +97,9 @@ public const val COMPOSER_TEST_TAG: String = "app.skein.feature.chat.Composer"
 public const val COMPOSER_CARD_TEST_TAG: String = "app.skein.feature.chat.ComposerCard"
 public const val ATTACH_BUTTON_TEST_TAG: String = "app.skein.feature.chat.AttachButton"
 public const val SEND_BUTTON_TEST_TAG: String = "app.skein.feature.chat.SendButton"
+public const val QUEUE_BUTTON_TEST_TAG: String = "app.skein.feature.chat.QueueButton"
 public const val CANCEL_BUTTON_TEST_TAG: String = "app.skein.feature.chat.CancelButton"
+public const val QUEUED_FOLLOWUP_TEST_TAG: String = "app.skein.feature.chat.QueuedFollowUp"
 
 /**
  * @param onSlashCommand fired when the composer's entire content becomes
@@ -123,6 +130,10 @@ public fun ChatBottomBar(
     enabled: Boolean = true,
     maxHeight: Dp = Dp.Unspecified,
     placeholder: String = "Ask anything",
+    onQueueFollowUp: ((String) -> Unit)? = null,
+    queuedFollowUps: List<QueuedFollowUp> = emptyList(),
+    onCancelQueuedFollowUp: ((String) -> Unit)? = null,
+    onSendQueuedFollowUp: ((String) -> Unit)? = null,
     controls: @Composable RowScope.() -> Unit = {},
 ) {
     val window = LocalWindowInfo.current.containerDpSize
@@ -181,7 +192,14 @@ public fun ChatBottomBar(
 
     fun sendCurrentText() {
         val text = composerValue.value.text
-        if (text.isBlank() || isGenerating || !writable) return
+        if (text.isBlank() || !writable) return
+        if (isGenerating) {
+            val queue = onQueueFollowUp ?: return
+            queue(text)
+            composerValue.value = TextFieldValue("")
+            autocompleteState.dismiss()
+            return
+        }
         onSend(text)
         if (composerState == null) composerValue.value = TextFieldValue("")
         autocompleteState.dismiss()
@@ -243,6 +261,68 @@ public fun ChatBottomBar(
                 .padding(top = SkeinSpacing.space12, bottom = SkeinSpacing.space4),
     ) {
         WikilinkAutocompletePopup(state = autocompleteState)
+        if (queuedFollowUps.isNotEmpty()) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = SkeinSpacing.space8)
+                        .testTag(QUEUED_FOLLOWUP_TEST_TAG),
+            ) {
+                queuedFollowUps.forEach { queued ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space4),
+                    ) {
+                        Text(
+                            text = "Queued",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = queued.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!isGenerating && onSendQueuedFollowUp != null) {
+                            IconButton(
+                                onClick = { onSendQueuedFollowUp(queued.id) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(SkeinIcons.Send),
+                                    contentDescription = "Send queued message",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (onCancelQueuedFollowUp != null) {
+                            IconButton(
+                                onClick = { onCancelQueuedFollowUp(queued.id) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(SkeinIcons.Close),
+                                    contentDescription = "Remove queued message",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    thickness = SkeinSize.hairline,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
+        }
         Box(Modifier.fillMaxWidth().padding(horizontal = SkeinSpacing.space12)) {
             if (composerValue.value.text.isEmpty()) {
                 Text(
@@ -271,9 +351,14 @@ public fun ChatBottomBar(
                         if (composerValue.value.text.isNotBlank()) sendCurrentText()
                     } else {
                         val wasEmpty = composerValue.value.text.isEmpty()
-                        composerValue.value = newValue
-                        autocompleteState.onTextChanged()
-                        if (wasEmpty && newValue.text == "/") onSlashCommand()
+                        if (wasEmpty && newValue.text == "/") {
+                            composerValue.value = TextFieldValue("")
+                            autocompleteState.dismiss()
+                            onSlashCommand()
+                        } else {
+                            composerValue.value = newValue
+                            autocompleteState.onTextChanged()
+                        }
                     }
                 },
                 textStyle = textStyle,
@@ -319,12 +404,26 @@ public fun ChatBottomBar(
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { controls() }
             if (isGenerating) {
-                FilledIconButton(
-                    onClick = onCancel,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.testTag(CANCEL_BUTTON_TEST_TAG),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
                 ) {
-                    Icon(painter = painterResource(SkeinIcons.Stop), contentDescription = "Stop answer")
+                    if (onQueueFollowUp != null && writable && composerValue.value.text.isNotBlank()) {
+                        FilledTonalIconButton(
+                            onClick = { sendCurrentText() },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.testTag(QUEUE_BUTTON_TEST_TAG),
+                        ) {
+                            Icon(painter = painterResource(SkeinIcons.Send), contentDescription = "Queue follow-up")
+                        }
+                    }
+                    FilledIconButton(
+                        onClick = onCancel,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag(CANCEL_BUTTON_TEST_TAG),
+                    ) {
+                        Icon(painter = painterResource(SkeinIcons.Stop), contentDescription = "Stop answer")
+                    }
                 }
             } else {
                 FilledIconButton(

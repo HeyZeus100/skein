@@ -191,6 +191,8 @@ public class SendPipeline(
     private val measurePrompt: (suspend (Prompt, SamplingParams) -> PromptMeasurement)? = null,
     /** Snapshot the selected model without loading it while another chat is active. */
     private val selectModel: (suspend (Persona?) -> TurnModelSelection)? = null,
+    /** Optional per-chat model resolution (chat override -> Space default -> global default). */
+    private val selectModelForChat: (suspend (Persona?, ModelId?) -> TurnModelSelection)? = null,
 ) {
     private val turnGate = Mutex()
     private val followUpContext = ChatFollowUpContext()
@@ -265,11 +267,12 @@ public class SendPipeline(
                     personaById?.invoke(ownerId) ?: personaProvider()?.takeIf { it.id == ownerId },
                 ) { "The chat's Space is unavailable" }
             }
+        val chatModelId = ChatThreadMetadata.modelId(chat)
         return AdmissionConfig(
             persona,
             if (ChatKnowledge.enabled(chat)) AnswerScope.KNOWLEDGE else AnswerScope.GENERAL,
             samplingParams(),
-            selectModel?.invoke(persona),
+            selectModelForChat?.invoke(persona, chatModelId) ?: selectModel?.invoke(persona),
         )
     }
 

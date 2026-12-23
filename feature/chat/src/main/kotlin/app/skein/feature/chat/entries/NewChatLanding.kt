@@ -233,6 +233,7 @@ internal fun NewChatLanding(
                             }
                         },
                         onCancel = {},
+                        onSlashCommand = { shell.openSearch("/") },
                         wikilinkSuggest = { query -> repository.searchTitles(query).map { Suggestion(it.title) } },
                         onAttach = { name, mime, input ->
                             val personaId = shell.nav.space?.value
@@ -247,7 +248,16 @@ internal fun NewChatLanding(
                                     draftKey?.let { shell.setNewChatKnowledgeEnabled(it.spaceId, it.draftId, enabled) }
                                 },
                             )
-                            ChatModelIndicator(deps.modelStatus, Modifier.weight(1f, fill = false), compact = true)
+                            val selectedDefault = deps.availableModels.firstOrNull { it.isSelected }
+                            ChatModelIndicator(
+                                deps.modelStatus,
+                                Modifier.weight(1f, fill = false),
+                                compact = true,
+                                selectedModelName = selectedDefault?.displayName,
+                                availableModels = deps.availableModels,
+                                onSelectModel = deps.onSelectDefaultModel,
+                                onManageModels = deps.onManageModels,
+                            )
                         },
                     )
                 }

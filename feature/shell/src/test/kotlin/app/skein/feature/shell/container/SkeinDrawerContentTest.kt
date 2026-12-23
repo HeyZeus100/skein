@@ -191,4 +191,62 @@ class SkeinDrawerContentTest {
         composeRule.onNodeWithTag(SkeinNavContainerTestTags.SPACE_SWITCHER).assertExists()
         composeRule.onNodeWithText("Personal").assertExists()
     }
+
+    @Test
+    fun `archived section starts collapsed and expands on tap, and space folders collapse on tap`() {
+        var pinnedCalled = false
+        var archivedCalled = false
+        composeRule.setContent {
+            SkeinTheme {
+                SkeinDrawerContent(
+                    destination = SkeinDestination.CHAT,
+                    onNavigate = {},
+                    onNewChat = {},
+                    onSearch = {},
+                    history =
+                        listOf(
+                            row("w1", "Wiki query", selected = false).copy(
+                                spaceId = "s2",
+                                spaceName = "BuildOS-Wiki",
+                                onTogglePin = { pinnedCalled = true },
+                                onToggleArchive = { archivedCalled = true },
+                            ),
+                            row("a1", "Old archived thread", selected = false).copy(
+                                spaceId = "s1",
+                                spaceName = "Personal",
+                                isArchived = true,
+                            ),
+                        ),
+                    spaces =
+                        listOf(
+                            SkeinSpace("s1", "Personal", isSelected = true, onSelect = {}),
+                            SkeinSpace("s2", "BuildOS-Wiki", isSelected = false, onSelect = {}),
+                        ),
+                    now = { NOW },
+                )
+            }
+        }
+
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Wiki query"))
+        composeRule.onNodeWithText("Wiki query").assertExists()
+        composeRule.onNodeWithText("Old archived thread").assertDoesNotExist()
+
+        // Invoke Pin & Archive custom actions on active row.
+        val activeNode = composeRule.onNodeWithText("Wiki query").fetchSemanticsNode()
+        val actions = activeNode.config.getOrNull(SemanticsActions.CustomActions).orEmpty()
+        actions.single { it.label == "Pin" }.action.invoke()
+        actions.single { it.label == "Archive" }.action.invoke()
+        assertTrue(pinnedCalled)
+        assertTrue(archivedCalled)
+
+        // Collapse the BuildOS-Wiki space folder.
+        composeRule.onNodeWithTag(chatHistoryGroupTestTag("space:s2")).performClick()
+        composeRule.onNodeWithText("Wiki query").assertDoesNotExist()
+
+        // Expand Archived.
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Archived"))
+        composeRule.onNodeWithTag(chatHistoryGroupTestTag("archived:Archived")).performClick()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Old archived thread"))
+        composeRule.onNodeWithText("Old archived thread").assertExists()
+    }
 }

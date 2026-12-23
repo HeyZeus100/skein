@@ -1,17 +1,17 @@
 // skein-xtov.24.6 (AL-07, UX Wave 3): the modal drawer's contents
 // (ADAPTIVE_LAYOUT_SPEC.md §3.3, INFORMATION_ARCHITECTURE.md §3.4): the
 // Space switcher (§8b, only ≥ 2 Spaces), New chat, "Search or run a
-// command", the five destinations, then Chats grouped by date (§12.2)
-// with the §8a ⋮ rule. [SkeinListRow] already owns that rule (⋮ only on
-// the selected row, or a hovered/keyboard-focused one, with long-press and
-// TalkBack custom actions everywhere) — this file just feeds it
-// Rename/Delete as [app.skein.core.designsystem.components.SkeinAction]s.
+// command", Chats grouped into Pinned / Space folders (or date buckets when
+// there is one Space) / collapsible Archived, and the five destinations as a
+// compact footer row pinned to the bottom.
 package app.skein.feature.shell.container
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,12 +26,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import app.skein.core.designsystem.components.SkeinAction
 import app.skein.core.designsystem.components.SkeinListRow
@@ -44,14 +53,9 @@ import app.skein.core.designsystem.theme.SkeinSpacing
 import java.time.ZoneId
 
 /**
- * Drawer contents, top to bottom (spec §3.3): the Space switcher, `[✎ New
- * chat]`, `⌕ Search or run a command`, the destinations, then `Chats`
- * grouped Today / Yesterday / Previous 7 days / Previous 30 days / by
- * month.
- *
- * [onSearch] and every destination/history-row callback are the caller's
- * (typically wrapped by [SkeinNavigationContainer] to also close the
- * drawer) — this composable only renders.
+ * Drawer contents, top to bottom: Space switcher (when ≥2 Spaces), `[✎ New chat]`,
+ * `⌕ Search or run a command`, Pinned / Space-grouped (or date-grouped) /
+ * Archived chats, and the five destinations pinned to the bottom.
  */
 @Composable
 fun SkeinDrawerContent(
@@ -65,12 +69,16 @@ fun SkeinDrawerContent(
     zone: ZoneId = ZoneId.systemDefault(),
     now: () -> Long = System::currentTimeMillis,
 ) {
-    // ponytail: re-groups on every `history` change but not on a bare clock
-    // tick, so a day boundary crossed while the drawer stays open (rare)
-    // waits for the next history change to move a row from "Today" to
-    // "Yesterday". Re-key on a coarser clock (e.g. the current LocalDate)
-    // if that turns out to matter.
-    val groups = groupChatHistory(history, now(), zone)
+    val groups =
+        groupChatHistory(
+            items = history,
+            nowMillis = now(),
+            zone = zone,
+            groupBySpace = spaces.size > 1,
+        )
+    // Composition-only collapse overrides (never in saved-state Bundles so Space names never leak).
+    var collapsedOverrides by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+
     // T3 Code's shape: the sidebar is the list of chats. Where to go (Knowledge, Graph, Models,
     // Settings) is a compact row pinned to the bottom, always in reach and never pushing chats down.
     Column(modifier = modifier.fillMaxSize()) {
@@ -103,8 +111,19 @@ fun SkeinDrawerContent(
                 )
             }
             groups.forEach { group ->
-                item(key = "group-${group.label}") { SkeinSectionHeader(group.label) }
-                items(group.items, key = { it.id }) { row -> ChatHistoryRow(row) }
+                val collapsed = collapsedOverrides[group.id] ?: group.defaultCollapsed
+                item(key = "group-${group.id}") {
+                    ChatHistoryGroupHeader(
+                        group = group,
+                        collapsed = collapsed,
+                        onToggle = {
+                            collapsedOverrides = collapsedOverrides + (group.id to !collapsed)
+                        },
+                    )
+                }
+                if (!collapsed) {
+                    items(group.items, key = { it.id }) { row -> ChatHistoryRow(row) }
+                }
             }
         }
         HorizontalDivider(thickness = SkeinSize.hairline, color = MaterialTheme.colorScheme.outlineVariant)
@@ -126,6 +145,68 @@ fun SkeinDrawerContent(
         }
     }
 }
+
+/**
+ * Group header shared by [SkeinDrawerContent] and `ConversationsPane`: static
+ * [SkeinSectionHeader] for chronological date buckets, or a quiet collapsible
+ * folder row (chevron + label + count) for Pinned, Space folders, and Archived.
+ */
+@Composable
+fun ChatHistoryGroupHeader(
+    group: ChatHistoryGroup,
+    collapsed: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!group.collapsible) {
+        SkeinSectionHeader(group.label, modifier = modifier)
+        return
+    }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = SkeinSize.touchTarget)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClick = onToggle)
+                .skeinFocusRing()
+                .testTag(chatHistoryGroupTestTag(group.id))
+                .semantics {
+                    heading()
+                    stateDescription = if (collapsed) "Collapsed" else "Expanded"
+                }.padding(horizontal = SkeinSpacing.space16, vertical = SkeinSpacing.space8),
+    ) {
+        Icon(
+            painter = painterResource(SkeinIcons.Expand),
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier =
+                Modifier
+                    .size(SkeinSize.iconChip)
+                    .rotate(if (collapsed) 0f else EXPANDED_CHEVRON_DEGREES),
+        )
+        Text(
+            text = group.label,
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = SkeinSpacing.space8).weight(1f),
+        )
+        if (collapsed || group.kind == ChatHistoryGroupKind.ARCHIVED) {
+            Spacer(Modifier.size(SkeinSpacing.space8))
+            Text(
+                text = group.items.size.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+fun chatHistoryGroupTestTag(groupId: String): String = "skein_chat_group_$groupId"
 
 /** One destination in the sidebar's bottom row: an icon over a short label. */
 @Composable
@@ -174,11 +255,26 @@ fun ChatHistoryRow(
         title = item.title,
         onClick = item.onOpen,
         modifier = modifier,
+        leadingIcon = if (item.isPinned) SkeinIcons.Pin else null,
         supportingText = item.preview,
         trailingMeta = if (item.isAnswering) "Answering…" else item.timeLabel,
         selected = item.isSelected,
         menuActions =
             listOfNotNull(
+                item.onTogglePin?.let {
+                    SkeinAction(
+                        label = if (item.isPinned) "Unpin" else "Pin",
+                        icon = SkeinIcons.Pin,
+                        onClick = it,
+                    )
+                },
+                item.onToggleArchive?.let {
+                    SkeinAction(
+                        label = if (item.isArchived) "Unarchive" else "Archive",
+                        icon = if (item.isArchived) SkeinIcons.Retry else SkeinIcons.Check,
+                        onClick = it,
+                    )
+                },
                 item.onRename?.let { SkeinAction(label = "Rename…", icon = SkeinIcons.Rename, onClick = it) },
                 item.onDelete?.let {
                     SkeinAction(
@@ -195,3 +291,4 @@ fun ChatHistoryRow(
 }
 
 private const val MIN_LABEL_SHARE = 6
+private const val EXPANDED_CHEVRON_DEGREES = 90f

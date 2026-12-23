@@ -87,9 +87,12 @@ public fun MarkdownWithCitations(
     onCitationTap: (ChatCitation) -> Unit,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
+    highlightQuery: String = "",
+    activeMatchOccurrence: Int? = null,
 ) {
     val segments = remember(text) { splitOnCitationMarkers(text) }
     val markdownStyle = rememberSkeinMarkdownStyle()
+    val colors = MaterialTheme.colorScheme
 
     val inlineContent =
         remember(segments, citations) {
@@ -116,25 +119,38 @@ public fun MarkdownWithCitations(
         }
 
     val annotated =
-        remember(segments, citations, markdownStyle) {
-            buildAnnotatedString {
-                segments.forEachIndexed { index, segment ->
-                    when (segment) {
-                        is TextOrMarker.Text ->
-                            append(
-                                MarkdownRenderer.toAnnotatedString(
-                                    MarkdownAst.parse(segment.text),
-                                    markdownStyle,
-                                ),
-                            )
-                        is TextOrMarker.Marker ->
-                            if (segment.n in citations) {
-                                appendInlineContent(inlineContentId(index), "[${segment.n}]")
-                            } else {
-                                append("[${segment.n}]")
-                            }
+        remember(segments, citations, markdownStyle, highlightQuery, activeMatchOccurrence, colors) {
+            val rendered =
+                buildAnnotatedString {
+                    segments.forEachIndexed { index, segment ->
+                        when (segment) {
+                            is TextOrMarker.Text ->
+                                append(
+                                    MarkdownRenderer.toAnnotatedString(
+                                        MarkdownAst.parse(segment.text),
+                                        markdownStyle,
+                                    ),
+                                )
+                            is TextOrMarker.Marker ->
+                                if (segment.n in citations) {
+                                    appendInlineContent(inlineContentId(index), "[${segment.n}]")
+                                } else {
+                                    append("[${segment.n}]")
+                                }
+                        }
                     }
                 }
+            if (highlightQuery.isBlank()) {
+                rendered
+            } else {
+                highlightSearchText(
+                    source = rendered,
+                    query = highlightQuery,
+                    highlightColor = colors.primaryContainer,
+                    activeColor = colors.primary,
+                    activeTextColor = colors.onPrimary,
+                    activeOccurrence = activeMatchOccurrence,
+                )
             }
         }
 
@@ -188,6 +204,8 @@ public fun AssistantBubble(
     isExcerptExpanded: (Int) -> Boolean,
     onCitationTap: (ChatCitation) -> Unit,
     modifier: Modifier = Modifier,
+    highlightQuery: String = "",
+    activeMatchOccurrence: Int? = null,
 ) {
     Surface(
         modifier = modifier,
@@ -201,6 +219,8 @@ public fun AssistantBubble(
                 citations = message.citations,
                 isExcerptExpanded = isExcerptExpanded,
                 onCitationTap = onCitationTap,
+                highlightQuery = highlightQuery,
+                activeMatchOccurrence = activeMatchOccurrence,
             )
             if (message.interrupted) {
                 Text(

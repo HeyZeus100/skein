@@ -3,6 +3,7 @@ package app.skein.feature.chat.entries
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +20,7 @@ import app.skein.core.designsystem.components.SkeinDropdownMenu
 import app.skein.core.designsystem.components.rememberSkeinMenuAnchor
 import app.skein.core.designsystem.components.skeinMenuAnchor
 import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.model.DocId
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.ChatTurnState
@@ -50,26 +52,80 @@ internal fun requestChatDelete(
     if (chatDeleteDisabledReason(turns?.state(chatId)?.value?.turn) == null) request(chatId)
 }
 
-/** Only stored chat routes compose this menu; the action requests confirmation. */
+/** Stored chat overflow menu: Find in chat, Pin/Unpin, Archive/Unarchive, and Delete. */
 @Composable
 internal fun ChatDeleteMenu(
     disabledReason: String?,
     onDelete: () -> Unit,
+    isPinned: Boolean = false,
+    isArchived: Boolean = false,
+    onFindInChat: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null,
+    onToggleArchive: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val anchor = rememberSkeinMenuAnchor()
     val enabled = disabledReason == null
-    val color =
+    val deleteColor =
         if (enabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    val hasPrimaryActions = onFindInChat != null || onTogglePin != null || onToggleArchive != null
     Box(Modifier.skeinMenuAnchor(anchor)) {
         EntryAction(SkeinIcons.More, "Chat options", Modifier.testTag(ChatEntryTestTags.DELETE_MENU)) {
             expanded = true
         }
         SkeinDropdownMenu(expanded, { expanded = false }, anchor.boundsInWindow) {
+            onFindInChat?.let { find ->
+                DropdownMenuItem(
+                    text = { Text("Find in chat", style = MaterialTheme.typography.bodyLarge) },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Search), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        find()
+                    },
+                )
+            }
+            onTogglePin?.let { toggle ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (isPinned) "Unpin" else "Pin",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    },
+                    leadingIcon = { Icon(painterResource(SkeinIcons.Pin), contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        toggle()
+                    },
+                )
+            }
+            onToggleArchive?.let { toggle ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (isArchived) "Unarchive" else "Archive",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            painterResource(if (isArchived) SkeinIcons.Retry else SkeinIcons.Check),
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        toggle()
+                    },
+                )
+            }
+            if (hasPrimaryActions) {
+                HorizontalDivider(thickness = SkeinSize.hairline, color = MaterialTheme.colorScheme.outlineVariant)
+            }
             DropdownMenuItem(
                 text = {
                     Column {
-                        Text("Delete…", style = MaterialTheme.typography.bodyLarge, color = color)
+                        Text("Delete…", style = MaterialTheme.typography.bodyLarge, color = deleteColor)
                         disabledReason?.let {
                             Text(
                                 it,
@@ -80,7 +136,9 @@ internal fun ChatDeleteMenu(
                     }
                 },
                 enabled = enabled,
-                leadingIcon = { Icon(painterResource(SkeinIcons.Delete), contentDescription = null, tint = color) },
+                leadingIcon = {
+                    Icon(painterResource(SkeinIcons.Delete), contentDescription = null, tint = deleteColor)
+                },
                 onClick = {
                     expanded = false
                     onDelete()

@@ -21,12 +21,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.skein.BuildConfig
+import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.inference.models.DeleteOutcome
 import app.skein.core.model.PersonaService
+import app.skein.core.navigation.ChatKey
 import app.skein.core.navigation.Destination
+import app.skein.core.navigation.NewChatKey
+import app.skein.core.navigation.NewNoteKey
+import app.skein.core.navigation.SettingsCategory
+import app.skein.core.navigation.SettingsCategoryKey
 import app.skein.core.navigation.SkeinId
 import app.skein.core.navigation.destination
+import app.skein.feature.chat.ChatKnowledge
+import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatModelStatus
+import app.skein.feature.chat.ChatThreadMetadata
 import app.skein.feature.chat.entries.ChatDetailPlaceholder
 import app.skein.feature.chat.entries.ChatEntry
 import app.skein.feature.chat.entries.ChatEntryDeps
@@ -48,6 +57,7 @@ import app.skein.feature.settings.entries.SettingsEntry
 import app.skein.feature.settings.entries.SettingsEntryDeps
 import app.skein.feature.shell.container.SkeinSpace
 import app.skein.feature.shell.host.PlaceholderEntry
+import app.skein.feature.shell.host.SkeinCommand
 import app.skein.feature.shell.host.SkeinShellHost
 import app.skein.feature.shell.host.SkeinShellState
 import app.skein.feature.shell.host.SkeinWorkspaceHost
@@ -79,6 +89,9 @@ internal fun NavShell(
     val active = workspace.activeShell
     val deletions = rememberDocumentDeletion(session, listOf(workspace.primary, workspace.secondary), deletionNotices)
     val modelRevision = remember(session.models) { mutableIntStateOf(0) }
+    val allSpaces by remember(session.personaService) {
+        session.personaService.observeAll()
+    }.collectAsState(emptyList())
     // History items capture their shell in onOpen, even when both panes have the same selection.
     val history =
         key(active) {
@@ -87,6 +100,7 @@ internal fun NavShell(
                 active,
                 onDelete = deletions.coordinator::request,
                 turns = session.models?.turns,
+                spaces = allSpaces,
             )
         }
     SkeinWorkspaceHost(
@@ -143,6 +157,7 @@ internal fun NavShell(
             )
         }
     val handoff = remember(session, shell) { ChatHandoff() }
+    val allSpaces by remember(personas) { personas.observeAll() }.collectAsState(emptyList())
     val defaultSpaceId by produceState<String?>(null, personas) { value = personas.default().id }
     val history =
         rememberChatHistory(
@@ -150,6 +165,7 @@ internal fun NavShell(
             shell,
             onDelete = deletions.coordinator::request,
             turns = session.models?.turns,
+            spaces = allSpaces,
         )
     val models = session.models
     val modelVersion = modelRevision.intValue
@@ -165,6 +181,19 @@ internal fun NavShell(
     val modelStatus by key(models, modelVersion) {
         modelStatusFlow.collectAsState(ChatModelStatus.Unavailable)
     }
+    val graph = remember(session) { GraphEntryDeps(session.repository, session.indexStore) }
+    val modelsDeps = rememberModelsEntryDeps(models, shell, modelVersion) { modelRevision.intValue++ }
+    val composerModels =
+        remember(modelsDeps.models) {
+            modelsDeps.models.map { item ->
+                ChatModelChoice(
+                    id = item.id,
+                    displayName = item.displayName,
+                    isSelected = item.isDefault,
+                    isLoaded = item.isLoaded,
+                )
+            }
+        }
     val chat =
         ChatEntryDeps(
             repository = session.repository,
@@ -178,10 +207,11 @@ internal fun NavShell(
             drafts = models?.drafts,
             defaultSpaceId = defaultSpaceId,
             modelStatus = modelStatus,
+            availableModels = composerModels,
+            onSelectDefaultModel = modelsDeps.onSetDefault,
+            onManageModels = { shell.navigate { switchTo(it, Destination.MODELS) } },
             onDelete = deletions.coordinator::request,
         )
-    val graph = remember(session) { GraphEntryDeps(session.repository, session.indexStore) }
-    val modelsDeps = rememberModelsEntryDeps(models, shell, modelVersion) { modelRevision.intValue++ }
     val folderImport = rememberFolderImportControls(personas)
     val settings =
         remember(settingsViewModel, folderImport) {
@@ -190,6 +220,165 @@ internal fun NavShell(
                 "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                 folderImport,
             )
+        }
+    val commandScope = rememberCoroutineScope()
+    val activeChatId =
+        if (shell.nav.topLevel == Destination.CHAT) {
+            shell.nav.stack(Destination.CHAT).firstNotNullOfOrNull { (it as? ChatKey)?.chatId?.value }
+        } else {
+            null
+        }
+    val commands =
+        remember(shell, session.repository, activeChatId) {
+            buildList {
+                add(
+                    SkeinCommand(
+                        id = "new-chat",
+                        slash = "/new",
+                        title = "New chat",
+                        description = "Start a fresh conversation",
+                        icon = SkeinIcons.NewChat,
+                        onRun = { shell.navigate { goTo(it, NewChatKey(SkeinId.random())) } },
+                    ),
+                )
+                add(
+                    SkeinCommand(
+                        id = "new-note",
+                        slash = "/note",
+                        title = "New note",
+                        description = "Create a note in Knowledge",
+                        icon = SkeinIcons.NewNote,
+                        onRun = { shell.navigate { goTo(it, NewNoteKey(SkeinId.random())) } },
+                    ),
+                )
+                if (activeChatId != null) {
+                    add(
+                        SkeinCommand(
+                            id = "find-in-chat",
+                            slash = "/find",
+                            title = "Find in chat",
+                            description = "Search messages in this conversation",
+                            icon = SkeinIcons.Search,
+                            onRun = { shell.requestChatFind() },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "toggle-knowledge",
+                            slash = "/knowledge",
+                            title = "Toggle Knowledge",
+                            description = "Turn Knowledge search on or off for this chat",
+                            icon = SkeinIcons.Context,
+                            onRun = {
+                                commandScope.launch {
+                                    runCatching {
+                                        val doc = session.repository.getDocument(activeChatId) ?: return@launch
+                                        ChatKnowledge.setEnabled(
+                                            session.repository,
+                                            activeChatId,
+                                            !ChatKnowledge.enabled(doc),
+                                        )
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "pin-chat",
+                            slash = "/pin",
+                            title = "Pin or unpin chat",
+                            description = "Keep this chat at the top of the sidebar",
+                            icon = SkeinIcons.Pin,
+                            onRun = {
+                                commandScope.launch {
+                                    runCatching {
+                                        val doc = session.repository.getDocument(activeChatId) ?: return@launch
+                                        ChatThreadMetadata.setPinned(
+                                            session.repository,
+                                            activeChatId,
+                                            !ChatThreadMetadata.isPinned(doc),
+                                        )
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    add(
+                        SkeinCommand(
+                            id = "archive-chat",
+                            slash = "/archive",
+                            title = "Archive or unarchive chat",
+                            description = "Move this chat to or from Archived",
+                            icon = SkeinIcons.Check,
+                            onRun = {
+                                commandScope.launch {
+                                    runCatching {
+                                        val doc = session.repository.getDocument(activeChatId) ?: return@launch
+                                        ChatThreadMetadata.setArchived(
+                                            session.repository,
+                                            activeChatId,
+                                            !ChatThreadMetadata.isArchived(doc),
+                                        )
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                }
+                add(
+                    SkeinCommand(
+                        id = "models",
+                        slash = "/models",
+                        title = "Models",
+                        description = "Choose or import on-device models",
+                        icon = SkeinIcons.Model,
+                        onRun = { shell.navigate { switchTo(it, Destination.MODELS) } },
+                    ),
+                )
+                add(
+                    SkeinCommand(
+                        id = "knowledge",
+                        slash = "/notes",
+                        title = "Knowledge",
+                        description = "Browse notes and imported files",
+                        icon = SkeinIcons.Knowledge,
+                        onRun = { shell.navigate { switchTo(it, Destination.KNOWLEDGE) } },
+                    ),
+                )
+                add(
+                    SkeinCommand(
+                        id = "graph",
+                        slash = "/graph",
+                        title = "Graph",
+                        description = "Explore links between your notes",
+                        icon = SkeinIcons.Graph,
+                        onRun = { shell.navigate { switchTo(it, Destination.GRAPH) } },
+                    ),
+                )
+                add(
+                    SkeinCommand(
+                        id = "import-folder",
+                        slash = "/import",
+                        title = "Import a folder",
+                        description = "Import Markdown notes into a Space",
+                        icon = SkeinIcons.ImportFile,
+                        onRun = {
+                            shell.navigate { goTo(it, SettingsCategoryKey(SettingsCategory.KNOWLEDGE_AND_SEARCH)) }
+                        },
+                    ),
+                )
+                add(
+                    SkeinCommand(
+                        id = "settings",
+                        slash = "/settings",
+                        title = "Settings",
+                        description = "Privacy, appearance, and Knowledge settings",
+                        icon = SkeinIcons.Settings,
+                        onRun = { shell.navigate { switchTo(it, Destination.SETTINGS) } },
+                    ),
+                )
+            }
         }
     val kinds =
         remember(session) { navKindsOf(session.repository) { personas.observeAll().first().map { it.id } } }
@@ -201,6 +390,7 @@ internal fun NavShell(
         history = history,
         spaces = rememberSpaces(personas, shell),
         search = remember(session) { vaultSearch(session.repository) },
+        commands = commands,
         overlay = { DocumentDeleteUi(deletions.coordinator) },
         detailPlaceholder = { destination ->
             when (destination) {

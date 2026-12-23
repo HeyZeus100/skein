@@ -115,6 +115,7 @@ fun SkeinShellHost(
     spaces: List<SkeinSpace> = emptyList(),
     detailPlaceholder: @Composable (Destination) -> Unit = { PlaceholderEntry(null) },
     search: (suspend (String) -> List<Document>)? = null,
+    commands: List<SkeinCommand> = emptyList(),
     zone: ZoneId = ZoneId.systemDefault(),
     now: () -> Long = System::currentTimeMillis,
     onNavigationReady: () -> Unit = {},
@@ -305,6 +306,8 @@ fun SkeinShellHost(
                                     shell.open(document)
                                 },
                                 onDismiss = shell::closeSearch,
+                                initialQuery = shell.searchInitialQuery,
+                                commands = commands,
                             )
                         }
                     }

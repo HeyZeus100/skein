@@ -369,9 +369,12 @@ public class ModelServices(
                     samplingParams = { SamplingParams() },
                     measurePrompt = llamaCppEngine::measurePrompt,
                     personaById = personaById,
-                    selectModel = { persona ->
+                    selectModelForChat = { persona, chatModelId ->
                         val id =
-                            persona?.defaultModel ?: registry.default() ?: throw InferenceException.ModelNotLoaded()
+                            chatModelId?.takeIf { registry.get(it) != null }
+                                ?: persona?.defaultModel?.takeIf { registry.get(it) != null }
+                                ?: registry.default()
+                                ?: throw InferenceException.ModelNotLoaded()
                         val selected = registry.get(id)?.model ?: throw InferenceException.ModelNotLoaded()
                         TurnModelSelection(selected.id) {
                             managed.prepareForTurn(selected)

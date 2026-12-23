@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,6 +36,7 @@ import app.skein.core.model.ChatDraftKey
 import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.ImportService
+import app.skein.core.model.Persona
 import app.skein.core.model.TimelineFilter
 import app.skein.core.model.VaultRepository
 import app.skein.core.navigation.ChatContextKey
@@ -49,8 +52,10 @@ import app.skein.core.navigation.TransientKey
 import app.skein.core.navigation.TransientKind
 import app.skein.core.navigation.contentKey
 import app.skein.feature.chat.ChatKnowledge
+import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatModelStatus
 import app.skein.feature.chat.ChatScreen
+import app.skein.feature.chat.ChatThreadMetadata
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.ContextPanel
 import app.skein.feature.chat.SendPipeline
@@ -103,6 +108,9 @@ class ChatEntryDeps(
     val drafts: SessionDraftStore? = null,
     val defaultSpaceId: String? = null,
     val modelStatus: ChatModelStatus = ChatModelStatus.Unavailable,
+    val availableModels: List<ChatModelChoice> = emptyList(),
+    val onSelectDefaultModel: ((String) -> Unit)? = null,
+    val onManageModels: (() -> Unit)? = null,
     /** Requests the shared confirmation dialog; never deletes directly. Null hides Delete. */
     val onDelete: ((DocId) -> Unit)? = null,
 )
@@ -148,7 +156,14 @@ fun ChatEntry(
             if (LocalSkeinWindowLayout.current.nav == SkeinNavContainer.DRAWER) {
                 NewChatLanding(key, shell, deps)
             } else {
-                ConversationsPane(shell, deps.history, deps.knowledge.clock(), deps.knowledge.zone)
+                val spaces by deps.knowledge.personas.collectAsState(emptyList())
+                ConversationsPane(
+                    shell,
+                    deps.history,
+                    deps.knowledge.clock(),
+                    deps.knowledge.zone,
+                    groupBySpace = spaces.size > 1,
+                )
             }
         is NewChatKey -> NewChatLanding(key, shell, deps)
         is ChatKey -> ChatRoute(key, key.chatId.value, key.chatId, shell, deps)
@@ -224,8 +239,34 @@ private fun ChatRoute(
     val composer = deps.drafts?.let { rememberDraftComposerState(it, ChatDraftKey.Existing(rawId)) }
     val onePane = LocalSkeinWindowLayout.current.maxPanes == 1
     val phone = LocalSkeinWindowLayout.current.navMode() == NavMode.PHONE
-    val deleteRequest = deps.onDelete?.takeIf { document.document.kind == DocumentKind.CHAT }
+    val isStoredChat = document.document.kind == DocumentKind.CHAT
+    val deleteRequest = deps.onDelete?.takeIf { isStoredChat }
     val deleteDisabledReason = if (deleteRequest != null) rememberChatDeleteDisabledReason(deps.turns, rawId) else null
+    val isPinned = isStoredChat && ChatThreadMetadata.isPinned(document.document)
+    val isArchived = isStoredChat && ChatThreadMetadata.isArchived(document.document)
+    val chatModelId = if (isStoredChat) ChatThreadMetadata.modelId(document.document) else null
+    val chatModels =
+        remember(deps.availableModels, chatModelId) {
+            if (chatModelId == null) {
+                deps.availableModels
+            } else {
+                val hasOverride = deps.availableModels.any { it.id == chatModelId }
+                if (hasOverride) {
+                    deps.availableModels.map { it.copy(isSelected = it.id == chatModelId) }
+                } else {
+                    deps.availableModels
+                }
+            }
+        }
+    val selectedModelName = chatModels.firstOrNull { it.isSelected }?.displayName
+    var findOpen by remember(rawId) { mutableStateOf(false) }
+    var lastFindRequest by remember(rawId) { mutableIntStateOf(shell.chatFindRequest) }
+    LaunchedEffect(shell.chatFindRequest) {
+        if (shell.chatFindRequest != lastFindRequest) {
+            lastFindRequest = shell.chatFindRequest
+            findOpen = true
+        }
+    }
     ChatScreen(
         docId = rawId,
         vaultRepository = repository,
@@ -233,10 +274,26 @@ private fun ChatRoute(
         onOpenSource = sources,
         wikilinkSuggest = { query -> repository.searchTitles(query).map { Suggestion(it.title) } },
         importService = deps.importService,
+        onSlashCommand = { shell.openSearch("/") },
         presentation = presentation.model,
         turnController = deps.turns,
         composerState = composer,
         modelStatus = deps.modelStatus,
+        selectedModelName = selectedModelName,
+        availableModels = chatModels,
+        onSelectModel =
+            if (isStoredChat && deps.availableModels.isNotEmpty()) {
+                { modelId ->
+                    scope.launch {
+                        runCatching { ChatThreadMetadata.setModelId(repository, rawId, modelId) }
+                    }
+                }
+            } else {
+                null
+            },
+        onManageModels = deps.onManageModels,
+        findOpen = findOpen,
+        onFindOpenChange = { findOpen = it },
         tabletopHinge = (LocalSkeinWindowLayout.current.posture as? SkeinPosture.Tabletop)?.hinge,
         contextChip = {
             if (chatId != null) {
@@ -278,9 +335,23 @@ private fun ChatRoute(
                         }
                     }
                     if (deleteRequest != null) {
-                        ChatDeleteMenu(deleteDisabledReason) {
-                            requestChatDelete(rawId, deps.turns, deleteRequest)
-                        }
+                        ChatDeleteMenu(
+                            disabledReason = deleteDisabledReason,
+                            onDelete = { requestChatDelete(rawId, deps.turns, deleteRequest) },
+                            isPinned = isPinned,
+                            isArchived = isArchived,
+                            onFindInChat = { findOpen = true },
+                            onTogglePin = {
+                                scope.launch {
+                                    runCatching { ChatThreadMetadata.setPinned(repository, rawId, !isPinned) }
+                                }
+                            },
+                            onToggleArchive = {
+                                scope.launch {
+                                    runCatching { ChatThreadMetadata.setArchived(repository, rawId, !isArchived) }
+                                }
+                            },
+                        )
                     }
                 }
                 if (!deps.hasModel) NoModelNotice(shell)
@@ -404,22 +475,37 @@ fun rememberChatHistory(
     now: () -> Long = System::currentTimeMillis,
     onDelete: ((DocId) -> Unit)? = null,
     turns: ChatTurnController? = null,
+    spaces: List<Persona> = emptyList(),
 ): List<ChatHistoryItem> {
     val chats by remember(repository) {
         repository.observeTimeline(TimelineFilter(kinds = setOf(DocumentKind.CHAT)), limit = HISTORY_LIMIT)
     }.collectAsState(emptyList())
+    val scope = rememberCoroutineScope()
+    val spaceNames = remember(spaces) { spaces.associate { it.id to it.name } }
     val open = shell.nav.stack(Destination.CHAT).firstNotNullOfOrNull { (it as? ChatKey)?.chatId?.value }
     val nowMillis = now()
     return chats.map { chat ->
         key(chat.id) {
             val disabledReason = if (onDelete != null) rememberChatDeleteDisabledReason(turns, chat.id) else null
+            val pinned = ChatThreadMetadata.isPinned(chat)
+            val archived = ChatThreadMetadata.isArchived(chat)
             ChatHistoryItem(
                 id = chat.id,
                 title = chat.title.ifBlank { UNTITLED_CHAT },
                 lastMessageAtMillis = chat.updatedAt,
                 timeLabel = chatTimeLabel(chat.updatedAt, nowMillis, zone, locale),
                 isSelected = chat.id == open,
+                spaceId = chat.personaId,
+                spaceName = chat.personaId?.let(spaceNames::get),
+                isPinned = pinned,
+                isArchived = archived,
                 onOpen = { shell.open(chat) },
+                onTogglePin = {
+                    scope.launch { runCatching { ChatThreadMetadata.setPinned(repository, chat.id, !pinned) } }
+                },
+                onToggleArchive = {
+                    scope.launch { runCatching { ChatThreadMetadata.setArchived(repository, chat.id, !archived) } }
+                },
                 onDelete = onDelete?.let { request -> { requestChatDelete(chat.id, turns, request) } },
                 deleteDisabledReason = disabledReason,
             )
