@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -35,7 +36,8 @@ class OllamaChatClient internal constructor(
     private val connectTimeoutMillis: Int,
     private val readTimeoutMillis: Int,
     allowInsecureLoopbackForTests: Boolean,
-) : Extractor {
+) : Extractor,
+    RemoteChatClient {
     /** @throws IllegalArgumentException if [MacEndpoint.parse] would reject [endpoint]. */
     constructor(
         endpoint: MacEndpoint,
@@ -78,6 +80,64 @@ class OllamaChatClient internal constructor(
             }
         }
     }
+
+    override suspend fun chat(
+        messages: List<OllamaMessage>,
+        temperature: Float,
+        maxTokens: Int,
+        contextTokens: Int,
+    ): ChatOutcome {
+        require(messages.isNotEmpty()) { "messages must not be empty" }
+        val body =
+            chatRequestBody(messages, temperature, maxTokens, contextTokens)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+        val io = Dispatchers.IO.asExecutor()
+        return suspendCancellableCoroutine { continuation ->
+            io.execute {
+                continuation.resumeWith(
+                    runCatching {
+                        val connection = open()
+                        continuation.invokeOnCancellation { io.execute { connection.disconnect() } }
+                        try {
+                            exchangeChat(connection, body, continuation)
+                        } catch (e: HttpRetryException) {
+                            ChatOutcome.Refused(e.responseCode())
+                        } catch (e: IOException) {
+                            ChatOutcome.Unreachable(describe(e))
+                        } finally {
+                            connection.disconnect()
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun chatRequestBody(
+        messages: List<OllamaMessage>,
+        temperature: Float,
+        maxTokens: Int,
+        contextTokens: Int,
+    ): JsonObject =
+        buildJsonObject {
+            put("model", endpoint.model)
+            put("stream", false)
+            put("think", false)
+            putJsonObject("options") {
+                put("temperature", temperature.coerceIn(0f, 2f))
+                put("num_ctx", contextTokens.coerceIn(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS))
+                put("num_predict", maxTokens.coerceIn(1, MAX_PREDICT_TOKENS))
+            }
+            putJsonArray("messages") {
+                messages.forEach { message ->
+                    addJsonObject {
+                        put("role", message.role.wire)
+                        put("content", message.content)
+                    }
+                }
+            }
+        }
 
     private fun requestBody(
         system: String,
@@ -140,6 +200,40 @@ class OllamaChatClient internal constructor(
         return readEnvelope(response)
     }
 
+    private fun exchangeChat(
+        connection: HttpURLConnection,
+        body: ByteArray,
+        continuation: CancellableContinuation<*>,
+    ): ChatOutcome {
+        connection.setFixedLengthStreamingMode(body.size)
+        connection.outputStream.use { output ->
+            if (!continuation.isActive) throw IOException("cancelled")
+            output.write(body)
+        }
+        val status = connection.responseCode
+        if (status !in HTTP_SUCCESS) return ChatOutcome.Refused(status)
+        val response =
+            connection.inputStream.use(::readCapped)
+                ?: return ChatOutcome.Malformed("the response is too large")
+        return readChatEnvelope(response)
+    }
+
+    private fun readChatEnvelope(response: String): ChatOutcome {
+        val envelope = parseObject(response) ?: return ChatOutcome.Malformed("the response is not a JSON object")
+        val message: JsonElement? = envelope["message"]
+        val content = (message as? JsonObject)?.get("content") as? JsonPrimitive
+        if (content == null || !content.isString) {
+            return ChatOutcome.Malformed("the response has no message content")
+        }
+        val promptTokens = (envelope["prompt_eval_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        val generatedTokens = (envelope["eval_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        return ChatOutcome.Success(
+            content = content.content,
+            promptTokens = promptTokens.coerceAtLeast(0),
+            generatedTokens = generatedTokens.coerceAtLeast(0),
+        )
+    }
+
     private fun readEnvelope(response: String): ExtractionOutcome {
         val envelope = parseObject(response) ?: return ExtractionOutcome.Malformed("the response is not a JSON object")
         val message: JsonElement? = envelope["message"]
@@ -182,6 +276,9 @@ class OllamaChatClient internal constructor(
 
     private companion object {
         const val CONTEXT_TOKENS = 4096
+        const val MIN_CONTEXT_TOKENS = 512
+        const val MAX_CONTEXT_TOKENS = 8192
+        const val MAX_PREDICT_TOKENS = 4096
         const val MAX_RESPONSE_BYTES = 1024 * 1024
         const val BUFFER_BYTES = 8 * 1024
         val HTTP_SUCCESS = 200..299

@@ -32,6 +32,7 @@ import android.content.SharedPreferences
 import androidx.sqlite.SQLiteConnection
 import app.skein.core.inference.ContextBudget
 import app.skein.core.inference.InferenceConfig
+import app.skein.core.inference.TokenCounter
 import app.skein.core.inference.engine.AndroidServiceConnector
 import app.skein.core.inference.engine.LlamaCppEngine
 import app.skein.core.inference.engine.StoreModelPinSource
@@ -49,16 +50,21 @@ import app.skein.core.model.IndexStore
 import app.skein.core.model.InferenceEngine
 import app.skein.core.model.InferenceException
 import app.skein.core.model.ModelId
+import app.skein.core.model.ModelRef
 import app.skein.core.model.ModelRegistry
 import app.skein.core.model.ModelStatus
 import app.skein.core.model.Persona
 import app.skein.core.model.PersonaId
+import app.skein.core.model.Prompt
+import app.skein.core.model.PromptMeasurement
 import app.skein.core.model.SamplingParams
 import app.skein.core.model.VaultRepository
 import app.skein.core.rag.prompt.PromptAssemblerImpl
 import app.skein.core.rag.retrieval.RetrievalServiceImpl
 import app.skein.core.vault.models.ModelRegistryImpl
 import app.skein.core.verify.ModelFileRole
+import app.skein.edition.createEditionChatBackend
+import app.skein.feature.chat.ChatModelChoice
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.SendPipeline
 import app.skein.feature.chat.TurnModelSelection
@@ -83,6 +89,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Everything the ask path needs for one open vault, built by [forSession]
@@ -118,7 +125,17 @@ public class ModelServices(
     private val clearEngineState: () -> Unit = {},
     public val imports: ModelImportCoordinator? = null,
     private val registryAuthorized: () -> Boolean = { true },
+    public val editionModels: StateFlow<List<ChatModelChoice>> = MutableStateFlow(emptyList()),
+    private val preferredEditionModelState: MutableStateFlow<ModelId?> = MutableStateFlow(null),
 ) {
+    /** Optional user-selected default remote model id (Skein Field only; always null in Private Skein). */
+    public val preferredEditionModelId: StateFlow<ModelId?> = preferredEditionModelState.asStateFlow()
+
+    /** Updates the session's preferred remote model (or clears it when a local model is chosen). */
+    public fun selectPreferredEditionModel(id: ModelId?) {
+        preferredEditionModelState.value = id
+    }
+
     private val rescuedState = MutableStateFlow<List<ModelId>>(emptyList())
     private var rescueJob: Job? = null
     private val importLifecycle = Any()
@@ -347,7 +364,54 @@ public class ModelServices(
                     canUseRegistry = registryAuthorized,
                 )
 
-            val contextBudget = ContextBudget(tokenCounter = llamaCppEngine, config = config)
+            val editionBackend = createEditionChatBackend(context)
+            val activeRemoteRef = AtomicReference<ModelRef.Remote?>(null)
+            val preferredEditionModel = MutableStateFlow<ModelId?>(null)
+            val pipelineEngine: InferenceEngine =
+                if (editionBackend == null) {
+                    managed
+                } else {
+                    RoutingInferenceEngine(local = managed, remote = editionBackend.remoteEngine)
+                }
+            val routingTokenCounter =
+                if (editionBackend == null) {
+                    llamaCppEngine
+                } else {
+                    TokenCounter { text ->
+                        if (activeRemoteRef.get() != null) {
+                            editionBackend.countRemoteTokens(text)
+                        } else {
+                            llamaCppEngine.count(text)
+                        }
+                    }
+                }
+            val contextBudget = ContextBudget(tokenCounter = routingTokenCounter, config = config)
+            val localCountTokens = syncCountTokens(contextBudget)
+            val countTokensFn: (String) -> Int =
+                if (editionBackend == null) {
+                    localCountTokens
+                } else {
+                    { text ->
+                        if (activeRemoteRef.get() != null) {
+                            editionBackend.countRemoteTokens(text)
+                        } else {
+                            localCountTokens(text)
+                        }
+                    }
+                }
+            val measurePromptFn: suspend (Prompt, SamplingParams) -> PromptMeasurement =
+                if (editionBackend == null) {
+                    llamaCppEngine::measurePrompt
+                } else {
+                    { prompt, params ->
+                        val remote = activeRemoteRef.get()
+                        if (remote != null) {
+                            editionBackend.measureRemotePrompt(remote, prompt, params)
+                        } else {
+                            llamaCppEngine.measurePrompt(prompt, params)
+                        }
+                    }
+                }
             val retrievalService =
                 RetrievalServiceImpl(
                     index = indexStore,
@@ -362,23 +426,59 @@ public class ModelServices(
                     vaultRepository = vaultRepository,
                     retrievalService = retrievalService,
                     promptAssembler = promptAssembler,
-                    engine = managed,
+                    engine = pipelineEngine,
                     personaProvider = personaProvider,
                     budgetFor = contextBudget::computeBudget,
-                    countTokens = syncCountTokens(contextBudget),
+                    countTokens = countTokensFn,
                     samplingParams = { SamplingParams() },
-                    measurePrompt = llamaCppEngine::measurePrompt,
+                    measurePrompt = measurePromptFn,
                     personaById = personaById,
                     selectModelForChat = { persona, chatModelId ->
-                        val id =
-                            chatModelId?.takeIf { registry.get(it) != null }
-                                ?: persona?.defaultModel?.takeIf { registry.get(it) != null }
-                                ?: registry.default()
-                                ?: throw InferenceException.ModelNotLoaded()
-                        val selected = registry.get(id)?.model ?: throw InferenceException.ModelNotLoaded()
-                        TurnModelSelection(selected.id) {
-                            managed.prepareForTurn(selected)
-                            contextBudget.useModel(selected)
+                        val explicitRemote = chatModelId?.let { editionBackend?.resolveRemoteModel(it) }
+                        if (explicitRemote != null) {
+                            TurnModelSelection(explicitRemote.id) {
+                                pipelineEngine.load(explicitRemote).getOrThrow()
+                                activeRemoteRef.set(explicitRemote)
+                                contextBudget.useModel(explicitRemote)
+                            }
+                        } else {
+                            val explicitLocal = chatModelId?.let { registry.get(it)?.model }
+                            val preferredRemote =
+                                if (explicitLocal == null) {
+                                    preferredEditionModel.value?.let { editionBackend?.resolveRemoteModel(it) }
+                                } else {
+                                    null
+                                }
+                            if (preferredRemote != null) {
+                                TurnModelSelection(preferredRemote.id) {
+                                    pipelineEngine.load(preferredRemote).getOrThrow()
+                                    activeRemoteRef.set(preferredRemote)
+                                    contextBudget.useModel(preferredRemote)
+                                }
+                            } else {
+                                val localId =
+                                    explicitLocal?.id
+                                        ?: persona?.defaultModel?.takeIf { registry.get(it) != null }
+                                        ?: registry.default()
+                                val selectedLocal = localId?.let { registry.get(it)?.model }
+                                if (selectedLocal != null) {
+                                    TurnModelSelection(selectedLocal.id) {
+                                        activeRemoteRef.set(null)
+                                        managed.prepareForTurn(selectedLocal)
+                                        pipelineEngine.load(ModelRef.LocalFile(selectedLocal)).getOrThrow()
+                                        contextBudget.useModel(selectedLocal)
+                                    }
+                                } else {
+                                    val fallbackRemote =
+                                        editionBackend?.defaultRemoteModel()
+                                            ?: throw InferenceException.ModelNotLoaded()
+                                    TurnModelSelection(fallbackRemote.id) {
+                                        pipelineEngine.load(fallbackRemote).getOrThrow()
+                                        activeRemoteRef.set(fallbackRemote)
+                                        contextBudget.useModel(fallbackRemote)
+                                    }
+                                }
+                            }
                         }
                     },
                 )
@@ -423,9 +523,14 @@ public class ModelServices(
                 turns = turns,
                 drafts = drafts,
                 markLockEpoch = lockEpoch::set,
-                clearEngineState = managed::closeSession,
+                clearEngineState = {
+                    activeRemoteRef.set(null)
+                    managed.closeSession()
+                },
                 imports = imports,
                 registryAuthorized = registryAuthorized,
+                editionModels = editionBackend?.extraModels ?: MutableStateFlow(emptyList()),
+                preferredEditionModelState = preferredEditionModel,
             )
         }
 

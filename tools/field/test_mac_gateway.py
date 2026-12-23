@@ -168,13 +168,34 @@ class GatewayTest(unittest.TestCase):
 
     def test_options_are_clamped(self):
         for given, sent in (
-            ({"temperature": 9, "num_ctx": 10 ** 30}, {"temperature": 2, "num_ctx": 8192}),
-            ({"temperature": -1.5, "num_ctx": -1}, {"temperature": 0, "num_ctx": 512}),
-            ({"temperature": 0.7, "num_ctx": 512}, {"temperature": 0.7, "num_ctx": 512}),
+            ({"temperature": 9, "num_ctx": 10 ** 30, "num_predict": 99999},
+             {"temperature": 2, "num_ctx": 8192, "num_predict": 4096}),
+            ({"temperature": -1.5, "num_ctx": -1, "num_predict": 0},
+             {"temperature": 0, "num_ctx": 512, "num_predict": 1}),
+            ({"temperature": 0.7, "num_ctx": 512, "num_predict": 1024},
+             {"temperature": 0.7, "num_ctx": 512, "num_predict": 1024}),
         ):
             self.assertEqual(sent, self.forwarded(chat(options=given))["options"])
         self.assertEqual({"temperature": 2}, self.forwarded(
             json.dumps(chat(options={"temperature": 7})).replace("7}", "1e999}").encode())["options"])
+
+    def test_multi_turn_chat_with_assistant_role_passes_and_strips_extra_options(self):
+        messages = [
+            {"role": "system", "content": "Answer from the vault notes."},
+            {"role": "user", "content": "First question"},
+            {"role": "assistant", "content": "First answer"},
+            {"role": "user", "content": MARKER},
+        ]
+        body = {
+            "model": MODEL,
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0.5, "num_ctx": 8192, "num_predict": 1024, "keep_alive": "1h"},
+            "messages": messages,
+        }
+        sent = self.forwarded(body)
+        self.assertEqual(messages, sent["messages"])
+        self.assertEqual({"temperature": 0.5, "num_ctx": 8192, "num_predict": 1024}, sent["options"])
 
     def test_the_note_does_not_go_to_a_configured_proxy(self):
         proxy = self.closing(fake_ollama())
@@ -222,9 +243,10 @@ class GatewayTest(unittest.TestCase):
             chat(think="no"), chat(think=0), chat(think=None), chat(format="json"), chat(format=[]), chat(format=None),
             chat(options=[]), chat(options=None), chat(options={"temperature": True}), chat(options={"temperature": "1"}),
             chat(options={"num_ctx": True}), chat(options={"num_ctx": 4096.0}), chat(options={"num_ctx": None}),
-            chat(messages=None), chat(messages={}), chat(messages=[]), chat(messages=[user] * 9), chat(messages=["x"]),
+            chat(options={"num_predict": True}), chat(options={"num_predict": 512.5}), chat(options={"num_predict": "10"}),
+            chat(messages=None), chat(messages={}), chat(messages=[]), chat(messages=[user] * 65), chat(messages=["x"]),
             chat(messages=[[]]), chat(messages=[{"role": "user"}]), chat(messages=[{"content": MARKER}]),
-            chat(messages=[dict(user, images=[])]), chat(messages=[dict(user, role="assistant")]),
+            chat(messages=[dict(user, images=[])]), chat(messages=[dict(user, role="tool")]),
             chat(messages=[dict(user, role=["user"])]), chat(messages=[dict(user, content=[MARKER])]),
             chat(messages=[user, dict(user, content=None)]),
         ):
@@ -232,7 +254,7 @@ class GatewayTest(unittest.TestCase):
         body = chat()
         del body["messages"]
         self.assert_refused(400, body)
-        self.assertEqual(8, len(self.forwarded(chat(messages=[user] * 8))["messages"]))
+        self.assertEqual(64, len(self.forwarded(chat(messages=[user] * 64))["messages"]))
 
     def test_refuses_input_that_breaks_the_parser(self):
         note = json.dumps(chat()).encode()

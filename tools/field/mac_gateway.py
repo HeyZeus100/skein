@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_REQUEST = 256 * 1024
 MAX_RESPONSE = 1024 * 1024
-MAX_MESSAGES = 8
+MAX_MESSAGES = 64
 MAX_DEPTH = 64  # levels in the output schema; how deep the parser itself goes depends on the Python version
 UPSTREAM_TIMEOUT = 170  # the phone gives up at 180 s; the gateway must give up first
 MAX_IN_FLIGHT = 2
@@ -143,13 +143,17 @@ def build_chat(raw, models):
             num_ctx = options["num_ctx"]
             _require(isinstance(num_ctx, int) and not isinstance(num_ctx, bool))
             chat["options"]["num_ctx"] = min(max(num_ctx, 512), 8192)
+        if "num_predict" in options:
+            num_predict = options["num_predict"]
+            _require(isinstance(num_predict, int) and not isinstance(num_predict, bool))
+            chat["options"]["num_predict"] = min(max(num_predict, 1), 4096)
 
     messages = request.get("messages")
     _require(isinstance(messages, list) and 1 <= len(messages) <= MAX_MESSAGES)
     chat["messages"] = []
     for message in messages:
         _require(isinstance(message, dict) and set(message) == {"role", "content"})
-        _require(message["role"] in ("system", "user") and isinstance(message["content"], str))
+        _require(message["role"] in ("system", "user", "assistant") and isinstance(message["content"], str))
         chat["messages"].append({"role": message["role"], "content": message["content"]})
 
     return json.dumps(chat, allow_nan=False).encode("ascii")

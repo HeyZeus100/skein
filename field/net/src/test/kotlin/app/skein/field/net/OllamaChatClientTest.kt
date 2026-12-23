@@ -201,4 +201,50 @@ class OllamaChatClientTest {
             assertTrue(closed.await(5, TimeUnit.SECONDS))
         }
     }
+
+    @Test
+    fun `chat sends multi-turn messages without format constraint and parses token counts`() {
+        val chatEnvelope =
+            """{"model":"gemma4:26b","message":{"role":"assistant","content":"Answer [1]"},"prompt_eval_count":42,"eval_count":15,"done":true}"""
+        RecordingServer.replying(200, chatEnvelope).use { server ->
+            val outcome =
+                runBlocking {
+                    client(server.baseUrl).chat(
+                        messages =
+                            listOf(
+                                OllamaMessage(OllamaRole.SYSTEM, "Be helpful."),
+                                OllamaMessage(OllamaRole.USER, "Hi"),
+                                OllamaMessage(OllamaRole.ASSISTANT, "Hello!"),
+                                OllamaMessage(OllamaRole.USER, "Follow up"),
+                            ),
+                        temperature = 0.7f,
+                        maxTokens = 512,
+                        contextTokens = 8192,
+                    )
+                }
+            assertEquals(ChatOutcome.Success("Answer [1]", promptTokens = 42, generatedTokens = 15), outcome)
+            val request = server.requests.single()
+            assertEquals("/api/chat", request.uri)
+            val parsed = Json.parseToJsonElement(request.body)
+            assertFalse("format" in parsed.toString())
+            assertTrue("Follow up" in request.body)
+        }
+    }
+
+    @Test
+    fun `chat refuses redirects and never leaks message text on errors`() {
+        RecordingServer.replying(302, "", "Location" to "http://127.0.0.1:9999/api/chat").use { server ->
+            val outcome =
+                runBlocking {
+                    client(server.baseUrl).chat(
+                        messages = listOf(OllamaMessage(OllamaRole.USER, "SECRET prompt")),
+                        temperature = 0.7f,
+                        maxTokens = 256,
+                        contextTokens = 4096,
+                    )
+                }
+            assertEquals(ChatOutcome.Refused(302), outcome)
+            assertFalse("SECRET" in outcome.toString())
+        }
+    }
 }

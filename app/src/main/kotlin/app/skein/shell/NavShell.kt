@@ -184,10 +184,17 @@ internal fun NavShell(
         )
     val models = session.models
     val modelVersion = modelRevision.intValue
+    val editionModels by remember(models) {
+        models?.editionModels ?: MutableStateFlow(emptyList())
+    }.collectAsState()
+    val preferredEditionId by remember(models) {
+        models?.preferredEditionModelId ?: MutableStateFlow(null)
+    }.collectAsState()
     // App-owned imports and unlock adoption can finish while Chat remains visible.
-    val hasModel by produceState(false, models, modelVersion, shell.nav.topLevel) {
+    val hasLocalModel by produceState(false, models, modelVersion, shell.nav.topLevel) {
         value = models?.registry?.default() != null
     }
+    val hasModel = hasLocalModel || editionModels.isNotEmpty()
     val modelStatusFlow =
         remember(models, modelVersion) {
             models?.let { chatModelStatuses(it.engineStatus, it.registry) }
@@ -199,15 +206,24 @@ internal fun NavShell(
     val graph = remember(session) { GraphEntryDeps(session.repository, session.indexStore) }
     val modelsDeps = rememberModelsEntryDeps(models, shell, modelVersion) { modelRevision.intValue++ }
     val composerModels =
-        remember(modelsDeps.models) {
-            modelsDeps.models.map { item ->
-                ChatModelChoice(
-                    id = item.id,
-                    displayName = item.displayName,
-                    isSelected = item.isDefault,
-                    isLoaded = item.isLoaded,
-                )
-            }
+        remember(modelsDeps.models, editionModels, preferredEditionId) {
+            val activeEditionId =
+                preferredEditionId?.takeIf { id -> editionModels.any { it.id == id } }
+                    ?: if (modelsDeps.models.none { it.isDefault }) editionModels.firstOrNull()?.id else null
+            val localChoices =
+                modelsDeps.models.map { item ->
+                    ChatModelChoice(
+                        id = item.id,
+                        displayName = item.displayName,
+                        isSelected = activeEditionId == null && item.isDefault,
+                        isLoaded = item.isLoaded,
+                    )
+                }
+            val remoteChoices =
+                editionModels.map { item ->
+                    item.copy(isSelected = item.id == activeEditionId)
+                }
+            localChoices + remoteChoices
         }
     val chat =
         ChatEntryDeps(
@@ -223,7 +239,14 @@ internal fun NavShell(
             defaultSpaceId = defaultSpaceId,
             modelStatus = modelStatus,
             availableModels = composerModels,
-            onSelectDefaultModel = modelsDeps.onSetDefault,
+            onSelectDefaultModel = { selectedId ->
+                if (editionModels.any { it.id == selectedId }) {
+                    models?.selectPreferredEditionModel(selectedId)
+                } else {
+                    models?.selectPreferredEditionModel(null)
+                    modelsDeps.onSetDefault(selectedId)
+                }
+            },
             onManageModels = { shell.navigate { switchTo(it, Destination.MODELS) } },
             onDelete = deletions.coordinator::request,
             onRenameChat = threadActions::requestRename,
