@@ -4,7 +4,6 @@ package app.skein.core.designsystem.components
 
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -74,7 +73,7 @@ fun SkeinDestructiveDialog(
                     cancelFocusRequester.requestFocus()
                 }
             }
-            TextButton(
+            SkeinTextButton(
                 onClick = onDismiss,
                 modifier =
                     Modifier
@@ -84,7 +83,7 @@ fun SkeinDestructiveDialog(
             ) { Text(cancelLabel) }
         },
         confirmButton = {
-            TextButton(
+            SkeinTextButton(
                 onClick = onConfirm,
                 colors = ButtonDefaults.textButtonColors(contentColor = LocalSkeinColors.current.destructive),
                 modifier = Modifier.testTag(SKEIN_DESTRUCTIVE_DIALOG_CONFIRM_TEST_TAG),

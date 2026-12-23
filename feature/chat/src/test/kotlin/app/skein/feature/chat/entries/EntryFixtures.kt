@@ -24,6 +24,7 @@ import app.skein.core.navigation.Destination
 import app.skein.core.navigation.destination
 import app.skein.core.vault.key.VaultKeyProvider
 import app.skein.core.vault.session.UnlockManager
+import app.skein.feature.chat.ChatModelStatus
 import app.skein.feature.chat.ChatTurnController
 import app.skein.feature.chat.SendPipeline
 import app.skein.feature.chat.SimplePromptAssembler
@@ -102,12 +103,35 @@ internal fun EntriesHost(
     sessionChat: Boolean = false,
     onDelete: ((DocId) -> Unit)? = null,
     turnController: ChatTurnController? = null,
+    modelStatus: ChatModelStatus = ChatModelStatus.Unavailable,
 ) {
     if (size == null) {
-        Host(vault, pipeline, onShell, clock, zone, windowAdaptiveInfo, sessionChat, onDelete, turnController)
+        Host(
+            vault,
+            pipeline,
+            onShell,
+            clock,
+            zone,
+            windowAdaptiveInfo,
+            sessionChat,
+            onDelete,
+            turnController,
+            modelStatus,
+        )
     } else {
         DeviceConfigurationOverride(DeviceConfigurationOverride.WindowSize(size)) {
-            Host(vault, pipeline, onShell, clock, zone, windowAdaptiveInfo, sessionChat, onDelete, turnController)
+            Host(
+                vault,
+                pipeline,
+                onShell,
+                clock,
+                zone,
+                windowAdaptiveInfo,
+                sessionChat,
+                onDelete,
+                turnController,
+                modelStatus,
+            )
         }
     }
 }
@@ -123,6 +147,7 @@ private fun Host(
     sessionChat: Boolean,
     onDelete: ((DocId) -> Unit)?,
     turnController: ChatTurnController?,
+    modelStatus: ChatModelStatus,
 ) {
     val manager = remember { idleUnlockManager() }
     val shell = rememberSkeinShellState(manager)
@@ -169,6 +194,7 @@ private fun Host(
             turns = turns,
             drafts = drafts,
             defaultSpaceId = "10000000-0000-4000-8000-000000000001",
+            modelStatus = modelStatus,
             onDelete = onDelete,
         )
     SkeinShellHost(

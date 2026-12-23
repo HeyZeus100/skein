@@ -16,7 +16,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAlertDialog
 import app.skein.core.designsystem.components.SkeinDialogPartition
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.feature.shell.host.entryBottomPadding
 import app.skein.feature.shell.input.SecureTextField
@@ -141,7 +141,7 @@ private fun AboutHeader(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.padding(top = 16.dp, bottom = 8.dp)) {
-        TextButton(onClick = onBack, modifier = Modifier.padding(bottom = 4.dp)) {
+        SkeinTextButton(onClick = onBack, modifier = Modifier.padding(bottom = 4.dp)) {
             // skein-xtov.23.6 (DS6, §9.3): the row's own "Back" text already
             // labels the action, so the leading glyph is decorative.
             Icon(
@@ -253,7 +253,7 @@ private fun LicenseRow(
                 LicenseChip(license = entry.license)
             }
         }
-        TextButton(onClick = onViewClick) {
+        SkeinTextButton(onClick = onViewClick) {
             Text("View")
         }
     }
@@ -304,7 +304,7 @@ private fun LicenseUrlDialog(
             )
         },
         confirmButton = {
-            TextButton(
+            SkeinTextButton(
                 enabled = hasUrl,
                 onClick = {
                     clipboardManager.setText(AnnotatedString(entry.url))
@@ -315,7 +315,7 @@ private fun LicenseUrlDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            SkeinTextButton(onClick = onDismiss) {
                 Text("Close")
             }
         },

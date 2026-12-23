@@ -60,10 +60,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +80,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinOutlinedButton
 import app.skein.core.model.AuthorizationToken
 import app.skein.core.vault.key.VaultKeyProvider
 import app.skein.core.vault.session.UnlockManager
@@ -285,14 +285,14 @@ public fun BiometricUnlockScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_MESSAGE),
                     )
-                    Button(
+                    SkeinButton(
                         onClick = { presentPrompt() },
                         modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_RETRY_BUTTON),
                     ) {
                         Text("Try again")
                     }
                     if (hostActivity != null && attempt.factor == VaultKeyProvider.Factor.BIOMETRIC) {
-                        OutlinedButton(
+                        SkeinOutlinedButton(
                             onClick = { presentPrompt(VaultKeyProvider.Factor.DEVICE_CREDENTIAL) },
                             modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_CREDENTIAL_BUTTON),
                         ) {
@@ -318,7 +318,7 @@ public fun BiometricUnlockScreen(
                         modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_MESSAGE),
                     )
                     if (hostActivity != null && state.factor == VaultKeyProvider.Factor.BIOMETRIC) {
-                        Button(
+                        SkeinButton(
                             onClick = { presentPrompt(VaultKeyProvider.Factor.DEVICE_CREDENTIAL) },
                             modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_CREDENTIAL_BUTTON),
                         ) {
@@ -329,7 +329,7 @@ public fun BiometricUnlockScreen(
                     // recovery is impossible. Keep the vault intact unless
                     // the owner explicitly enters the existing two-step reset.
                     onKeyMaterialGoneResetRequested?.let { reset ->
-                        OutlinedButton(
+                        SkeinOutlinedButton(
                             onClick = { reset(state.factor) },
                             modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_RESET_BUTTON),
                         ) {
@@ -350,7 +350,7 @@ public fun BiometricUnlockScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_MESSAGE),
                     )
-                    Button(
+                    SkeinButton(
                         onClick = { presentPrompt() },
                         modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_RETRY_BUTTON),
                     ) {
@@ -360,7 +360,7 @@ public fun BiometricUnlockScreen(
                     // Missing-key reset uses its separate typed callback above.
                     val reset = onResetRequested
                     if (reset != null) {
-                        Button(
+                        SkeinButton(
                             onClick = reset,
                             modifier = Modifier.testTag(ShellTestTags.BIOMETRIC_UNLOCK_RESET_BUTTON),
                         ) {

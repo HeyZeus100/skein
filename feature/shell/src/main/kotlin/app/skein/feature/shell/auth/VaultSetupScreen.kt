@@ -44,10 +44,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,6 +60,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinOutlinedButton
 import app.skein.core.vault.key.SetupResult
 import app.skein.core.vault.key.VaultKeyProvider
 import app.skein.feature.shell.input.SecureTextField
@@ -195,7 +195,7 @@ public fun VaultSetupScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
                     )
-                    Button(
+                    SkeinButton(
                         onClick = state::begin,
                         modifier = Modifier.testTag(ShellTestTags.VAULT_SETUP_BEGIN_BUTTON),
                     ) {
@@ -206,7 +206,7 @@ public fun VaultSetupScreen(
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                     )
-                    OutlinedButton(
+                    SkeinOutlinedButton(
                         onClick = {
                             restore.beginFileChoice()
                             picker.launch(RECOVERY_MIME_TYPES)
@@ -233,7 +233,7 @@ public fun VaultSetupScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag(ShellTestTags.VAULT_SETUP_MESSAGE),
                     )
-                    Button(
+                    SkeinButton(
                         onClick = state::begin,
                         modifier = Modifier.testTag(ShellTestTags.VAULT_SETUP_RETRY_BUTTON),
                     ) {
@@ -248,13 +248,13 @@ public fun VaultSetupScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag(ShellTestTags.VAULT_SETUP_MESSAGE),
                     )
-                    Button(
+                    SkeinButton(
                         onClick = { openBiometricEnrolment(context) },
                         modifier = Modifier.testTag(ShellTestTags.VAULT_SETUP_ENROL_BUTTON),
                     ) {
                         Text("Open security settings")
                     }
-                    OutlinedButton(
+                    SkeinOutlinedButton(
                         onClick = state::begin,
                         modifier = Modifier.testTag(ShellTestTags.VAULT_SETUP_RETRY_BUTTON),
                     ) {
@@ -305,14 +305,14 @@ private fun RestorePassphraseEntry(
         visualTransformation = PasswordVisualTransformation(),
         modifier = Modifier.fillMaxWidth().testTag(ShellTestTags.VAULT_RESTORE_PASSPHRASE_FIELD),
     )
-    Button(
+    SkeinButton(
         onClick = state::submit,
         enabled = state.canSubmit,
         modifier = Modifier.testTag(ShellTestTags.VAULT_RESTORE_SUBMIT_BUTTON),
     ) {
         Text("Recover Skein")
     }
-    OutlinedButton(
+    SkeinOutlinedButton(
         onClick = state::cancel,
         modifier = Modifier.testTag(ShellTestTags.VAULT_RESTORE_CANCEL_BUTTON),
     ) {

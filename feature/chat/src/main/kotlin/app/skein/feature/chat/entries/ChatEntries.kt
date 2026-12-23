@@ -245,10 +245,7 @@ private fun ChatRoute(
                     label = label,
                     contentDescription = "Context: $label. Inspect context.",
                     modifier =
-                        Modifier
-                            .padding(
-                                horizontal = SkeinSpacing.space8,
-                            ).testTag(ChatEntryTestTags.CONTEXT_ACTION),
+                        Modifier.padding(end = SkeinSpacing.space4).testTag(ChatEntryTestTags.CONTEXT_ACTION),
                     onClick = {
                         val inspector = ChatContextKey(chatId)
                         shell.navigate { follow(it, inspector) }
@@ -259,7 +256,18 @@ private fun ChatRoute(
         },
         topBar = {
             Column {
-                shell.EntryTopBar(key, document.document.title.ifBlank { UNTITLED_CHAT }) {
+                // Like a thread beside its project: the chat's Space, shown once there is more than one.
+                val spaces by deps.knowledge.personas.collectAsState(emptyList())
+                val spaceName =
+                    spaces
+                        .takeIf { it.size > 1 }
+                        ?.firstOrNull { it.id == document.document.personaId }
+                        ?.name
+                shell.EntryTopBar(
+                    key,
+                    document.document.title.ifBlank { UNTITLED_CHAT },
+                    subtitle = spaceName,
+                ) {
                     if (phone) {
                         EntryAction(
                             SkeinIcons.NewChat,

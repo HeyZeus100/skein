@@ -8,7 +8,6 @@
 // Rename/Delete as [app.skein.core.designsystem.components.SkeinAction]s.
 package app.skein.feature.shell.container
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,11 +21,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,6 +35,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import app.skein.core.designsystem.components.SkeinAction
 import app.skein.core.designsystem.components.SkeinListRow
+import app.skein.core.designsystem.components.SkeinOutlinedButton
 import app.skein.core.designsystem.components.SkeinSectionHeader
 import app.skein.core.designsystem.components.skeinFocusRing
 import app.skein.core.designsystem.icons.SkeinIcons
@@ -81,11 +79,8 @@ fun SkeinDrawerContent(
                 SkeinSpaceSwitcher(spaces, Modifier.padding(top = SkeinSpacing.space8))
             }
             item(key = "new-chat") {
-                OutlinedButton(
+                SkeinOutlinedButton(
                     onClick = onNewChat,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(SkeinSize.hairline, MaterialTheme.colorScheme.outlineVariant),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     modifier =
                         Modifier
                             .fillMaxWidth()

@@ -15,7 +15,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +104,7 @@ fun SkeinNotice(
                 if (body != null) Text(body, style = MaterialTheme.typography.bodyMedium, color = bodyColor)
                 if (action != null) {
                     // TODO(skein-xtov.23.7 DS7): DS7's button defaults; §10.5's shape meanwhile.
-                    TextButton(
+                    SkeinTextButton(
                         onClick = action.onClick,
                         shape = MaterialTheme.shapes.medium,
                         colors =

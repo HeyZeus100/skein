@@ -16,12 +16,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,8 +32,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAction
+import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.designsystem.components.SkeinDestructiveDialog
 import app.skein.core.designsystem.components.SkeinEmptyState
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.feature.shell.host.entryBottomPadding
 
@@ -100,9 +100,9 @@ private fun ModelRow(
             horizontalArrangement = Arrangement.End,
         ) {
             if (!model.isDefault) {
-                TextButton(onClick = { onSetDefault(model.id) }) { Text("Set default") }
+                SkeinTextButton(onClick = { onSetDefault(model.id) }) { Text("Set default") }
             }
-            Button(onClick = onDelete, enabled = !model.isLoaded) { Text("Delete") }
+            SkeinButton(onClick = onDelete, enabled = !model.isLoaded) { Text("Delete") }
         }
     }
 }
@@ -272,9 +272,9 @@ public fun ModelDetailsPane(
         Spacer(Modifier.height(24.dp))
         Row {
             if (!model.isDefault) {
-                TextButton(onClick = { onSetDefault(model.id) }) { Text("Set default") }
+                SkeinTextButton(onClick = { onSetDefault(model.id) }) { Text("Set default") }
             }
-            Button(onClick = { pendingDelete = true }, enabled = !model.isLoaded) { Text("Delete") }
+            SkeinButton(onClick = { pendingDelete = true }, enabled = !model.isLoaded) { Text("Delete") }
         }
     }
 }

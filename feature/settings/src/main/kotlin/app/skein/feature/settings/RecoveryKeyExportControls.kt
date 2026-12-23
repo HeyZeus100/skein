@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -57,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAlertDialog
 import app.skein.core.designsystem.components.SkeinDialogPartition
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.model.SkeinLog
 import app.skein.core.vault.key.PassphraseStrength
 import app.skein.feature.shell.input.SecureTextField
@@ -419,9 +419,9 @@ fun RecoveryKeyExportDialog(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = state::export, enabled = state.canExport) { Text("Export") }
+                    SkeinTextButton(onClick = state::export, enabled = state.canExport) { Text("Export") }
                 },
-                dismissButton = { TextButton(onClick = state::dismiss) { Text("Cancel") } },
+                dismissButton = { SkeinTextButton(onClick = state::dismiss) { Text("Cancel") } },
             )
 
         RecoveryExportUiState.Reauthenticating,
@@ -442,7 +442,7 @@ fun RecoveryKeyExportDialog(
                 onDismissRequest = state::dismiss,
                 title = { Text("Recovery file saved") },
                 text = { Text(SAVED_MESSAGE, style = MaterialTheme.typography.bodyMedium) },
-                confirmButton = { TextButton(onClick = state::dismiss) { Text("Done") } },
+                confirmButton = { SkeinTextButton(onClick = state::dismiss) { Text("Done") } },
             )
     }
 }

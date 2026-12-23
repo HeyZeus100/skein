@@ -137,12 +137,14 @@ fun SkeinShellState.EntryTopBar(
     key: SkeinKey,
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val hasNav = hasEntryNavigation(key)
     SkeinTopAppBar(
         title = title,
         modifier = modifier,
+        subtitle = subtitle,
         navigationIcon = if (hasNav) ({ EntryNavButton(key) }) else null,
         actions = actions,
     )

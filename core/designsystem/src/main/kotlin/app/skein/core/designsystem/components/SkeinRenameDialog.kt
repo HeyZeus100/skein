@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,12 +84,12 @@ fun SkeinRenameDialog(
             )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag(SKEIN_RENAME_DIALOG_CANCEL_TEST_TAG)) {
+            SkeinTextButton(onClick = onDismiss, modifier = Modifier.testTag(SKEIN_RENAME_DIALOG_CANCEL_TEST_TAG)) {
                 Text(cancelLabel)
             }
         },
         confirmButton = {
-            TextButton(
+            SkeinTextButton(
                 onClick = { onConfirm(field.text) },
                 enabled = confirmEnabled,
                 modifier = Modifier.testTag(SKEIN_RENAME_DIALOG_CONFIRM_TEST_TAG),

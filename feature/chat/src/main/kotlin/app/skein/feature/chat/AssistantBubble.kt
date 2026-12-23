@@ -248,18 +248,13 @@ public fun StreamingAssistantBubble(
 /** Spec §8.4's placeholder for [ChatTurnState.Queued]/[ChatTurnState.Thinking] — a later bead (skein-cmoe) swaps this for the thinking-orbs animation. */
 @Composable
 public fun ThinkingPlaceholder(modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.testTag(THINKING_PLACEHOLDER_TEST_TAG),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            text = "Working…",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(12.dp),
-        )
-    }
+    // One quiet line on the page, like the rest of the assistant's side: no box.
+    Text(
+        text = "Working…",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.testTag(THINKING_PLACEHOLDER_TEST_TAG).padding(vertical = 4.dp),
+    )
 }
 
 public const val STREAMING_MESSAGE_ID: String = "streaming"

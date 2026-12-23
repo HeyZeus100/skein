@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
@@ -318,8 +317,7 @@ public fun ChatBottomBar(
             ) {
                 Icon(painter = painterResource(SkeinIcons.Attach), contentDescription = "Import file to Knowledge")
             }
-            controls()
-            Spacer(Modifier.weight(1f))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { controls() }
             if (isGenerating) {
                 FilledIconButton(
                     onClick = onCancel,

@@ -7,10 +7,12 @@ package app.skein.feature.chat.entries
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -44,6 +47,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.designsystem.theme.SkeinSpacing
@@ -128,7 +132,6 @@ internal fun NewChatLanding(
             // As the placeholder beside Conversations it follows the Chat root's rule: no navigation icon.
             Column(Modifier.onSizeChanged { headerHeight = it.height }) {
                 shell.EntryTopBar(key ?: ChatHomeKey, "New chat")
-                ChatModelIndicator(deps.modelStatus)
             }
             // T3 Code's start: an empty page and the composer. Recent chats live in the sidebar.
             Column(
@@ -244,6 +247,7 @@ internal fun NewChatLanding(
                                     draftKey?.let { shell.setNewChatKnowledgeEnabled(it.spaceId, it.draftId, enabled) }
                                 },
                             )
+                            ChatModelIndicator(deps.modelStatus, Modifier.weight(1f, fill = false), compact = true)
                         },
                     )
                 }
@@ -265,36 +269,43 @@ private fun NewChatKnowledgeToggle(
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
     val label = if (checked) "Knowledge on" else "Knowledge off"
-    Row(
+    // The touch target is the full 48 dp; the visible chip inside matches the conversation's chip.
+    Box(
         modifier =
             modifier
+                .padding(end = SkeinSpacing.space4)
                 .heightIn(min = SkeinSize.touchTarget)
-                .padding(horizontal = SkeinSpacing.space8, vertical = SkeinSpacing.space4)
-                .clip(shape)
-                .background(if (checked) colors.surfaceContainerHigh else colors.surfaceContainerLow)
-                .border(SkeinSize.hairline, colors.outlineVariant, shape)
                 .testTag(NEW_CHAT_KNOWLEDGE_TEST_TAG)
                 .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
                 .semantics {
                     stateDescription =
                         if (checked) "Search your notes and files" else "Use the model's general knowledge"
-                }.padding(horizontal = SkeinSpacing.space12),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+                },
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painter = painterResource(SkeinIcons.Context),
-            contentDescription = null,
-            tint = if (checked) colors.onSurface else colors.onSurfaceVariant,
-            modifier = Modifier.size(SkeinSize.iconStandard),
-        )
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (checked) colors.onSurface else colors.onSurfaceVariant,
-        )
+        Row(
+            modifier =
+                Modifier
+                    .height(CHIP_HEIGHT)
+                    .clip(shape)
+                    .background(if (checked) colors.surfaceContainerHigh else Color.Transparent)
+                    .border(SkeinSize.hairline, colors.outlineVariant, shape)
+                    .padding(horizontal = SkeinSpacing.space8),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+        ) {
+            Icon(
+                painter = painterResource(SkeinIcons.Context),
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(SkeinSize.iconChip),
+            )
+            Text(label, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, maxLines = 1)
+        }
     }
 }
+
+private val CHIP_HEIGHT = 32.dp
 
 /**
  * CHAT_UX_SPEC.md §13.1's provisional title, deterministic and without a model

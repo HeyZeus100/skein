@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAction
+import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.designsystem.components.SkeinNotice
 import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
@@ -137,7 +137,6 @@ public fun ChatScreen(
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.onSizeChanged { headerHeight = it.height }) {
                 topBar()
-                ChatModelIndicator(modelStatus, ownedTurn = modelTurn)
                 if (viewModel.banner != ChatBanner.NONE) {
                     ChatErrorBanner(viewModel.banner, viewModel.canRetry, viewModel::retry)
                 }
@@ -177,7 +176,15 @@ public fun ChatScreen(
                     onCreateWikilink = onCreateWikilink,
                     onSlashCommand = onSlashCommand,
                     modifier = Modifier.fillMaxWidth(),
-                    controls = { contextChip() },
+                    controls = {
+                        contextChip()
+                        ChatModelIndicator(
+                            modelStatus,
+                            Modifier.weight(1f, fill = false),
+                            ownedTurn = modelTurn,
+                            compact = true,
+                        )
+                    },
                 )
             }
         }
@@ -210,7 +217,7 @@ internal fun ChatErrorBanner(
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             if (canRetry) {
-                Button(
+                SkeinButton(
                     onClick = onRetry,
                     modifier = Modifier.align(Alignment.End).testTag(RETRY_BUTTON_TEST_TAG),
                 ) { Text("Try again") }

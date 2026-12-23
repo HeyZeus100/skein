@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAction
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.model.Document
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.Persona
@@ -243,7 +243,7 @@ private fun EmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (filtered) {
-            TextButton(
+            SkeinTextButton(
                 onClick = onClearFilters,
                 modifier = Modifier.testTag(TimelineTestTags.CLEAR_FILTERS),
             ) {

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.IndexStore
 import app.skein.core.model.TimelineFilter
@@ -155,7 +155,7 @@ private fun GraphNodeDetail(
         if (document is EntryDocument.Present) {
             Column(Modifier.padding(16.dp)) {
                 Spacer(Modifier.height(8.dp))
-                Button(
+                SkeinButton(
                     onClick = { shell.open(document.document) },
                     modifier = Modifier.testTag(GraphEntryTestTags.NODE_DETAIL_OPEN),
                 ) {

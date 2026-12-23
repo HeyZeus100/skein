@@ -12,13 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinOutlinedButton
+import app.skein.core.designsystem.components.SkeinTextButton
 
 /** What the folder import is doing, in the words the screen shows. */
 sealed interface FolderImportStatus {
@@ -75,7 +75,7 @@ fun FolderImportRows(
         )
         when (val status = controls.status) {
             FolderImportStatus.Idle ->
-                OutlinedButton(
+                SkeinOutlinedButton(
                     onClick = controls.onChooseFolder,
                     modifier = Modifier.testTag(FolderImportTestTags.CHOOSE),
                 ) {
@@ -92,18 +92,18 @@ fun FolderImportRows(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                TextButton(onClick = controls.onCancel, modifier = Modifier.testTag(FolderImportTestTags.CANCEL)) {
+                SkeinTextButton(onClick = controls.onCancel, modifier = Modifier.testTag(FolderImportTestTags.CANCEL)) {
                     Text("Stop")
                 }
             }
             is FolderImportStatus.Finished -> {
                 Text(status.message, modifier = Modifier.testTag(FolderImportTestTags.STATUS))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    SkeinOutlinedButton(
                         onClick = controls.onChooseFolder,
                         modifier = Modifier.testTag(FolderImportTestTags.CHOOSE),
                     ) { Text("Choose folder…") }
-                    TextButton(onClick = controls.onDismissResult) { Text("OK") }
+                    SkeinTextButton(onClick = controls.onDismissResult) { Text("OK") }
                 }
             }
         }

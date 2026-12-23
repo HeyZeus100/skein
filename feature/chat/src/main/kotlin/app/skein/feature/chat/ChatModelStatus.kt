@@ -40,17 +40,37 @@ internal fun ChatModelStatus.Observed.activity(turn: ChatTurnState?): String =
         EngineState.ERROR -> "Model unavailable"
     }
 
-/** Compact secondary header; the full name and unambiguous activity remain available to TalkBack. */
+/**
+ * The model and what it is doing. [compact] is the one-line form shown inside the composer card; the
+ * full name and unambiguous activity remain available to TalkBack in both forms.
+ */
 @Composable
 internal fun ChatModelIndicator(
     status: ChatModelStatus,
     modifier: Modifier = Modifier,
     ownedTurn: ChatTurnState? = null,
+    compact: Boolean = false,
 ) {
     val observed = status as? ChatModelStatus.Observed ?: return
     val activity = observed.activity(ownedTurn)
     val name = observed.displayName.takeUnless { observed.state == EngineState.UNLOADED }
     val description = if (name == null) activity else "$name. $activity"
+    if (compact) {
+        // Inside the composer card: the model's name while it is ready, and what it is doing otherwise.
+        Text(
+            text = if (name != null && observed.state == EngineState.READY) name else activity,
+            modifier =
+                modifier
+                    .testTag(CHAT_MODEL_STATUS_TEST_TAG)
+                    .clearAndSetSemantics { contentDescription = description }
+                    .padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
     Row(
         modifier =
             modifier

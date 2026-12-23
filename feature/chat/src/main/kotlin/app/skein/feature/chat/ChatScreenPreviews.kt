@@ -20,12 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.designsystem.preview.SkeinFoldPreviews
 import app.skein.core.designsystem.theme.LocalSkeinTokens
 import app.skein.core.designsystem.theme.SkeinTheme
@@ -89,7 +89,7 @@ private fun PreviewChatLayout(showContextPanel: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(text = "Chat", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = {}) { Text("${LocalSkeinTokens.current.glyphs.context} Sources") }
+                SkeinTextButton(onClick = {}) { Text("${LocalSkeinTokens.current.glyphs.context} Sources") }
             }
             if (showContextPanel) {
                 ContextPanel(items = sampleRetrieved(), onOpenSource = {})
