@@ -255,6 +255,8 @@ public class ModelServices(
         turns?.onLockingHigh(epoch, budgetMillis)
         // skein-4v3c: temporary chat clears synchronously on lock and never flushes to disk.
         tempChat?.close()
+        // Stop any in-flight ephemeral runs (Compare, Compact, Inline AI) on lock freeze.
+        scope.launch { runCatching { sendPipeline.cancelAllEphemeral() } }
     }
 
     /** Both LOW writers share the manager's remaining deadline, ahead of repository quiescence. */
@@ -495,6 +497,7 @@ public class ModelServices(
                             }
                         }
                     },
+                    indexStore = indexStore,
                 )
 
             val drafts = SessionDraftStore(vaultRepository, epoch, unlockedEpoch, lockingEpoch, scope)

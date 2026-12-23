@@ -40,6 +40,8 @@ import app.skein.core.designsystem.theme.rememberSkeinMarkdownStyle
 import app.skein.core.markdown.MarkdownAst
 import app.skein.core.markdown.render.MarkdownRenderer
 import app.skein.core.model.DocId
+import app.skein.core.model.DocumentKind
+import app.skein.core.model.NewDocument
 import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
 import kotlinx.coroutines.CancellationException
@@ -237,12 +239,23 @@ public fun AssistantBubble(
     activeMatchOccurrence: Int? = null,
     vaultRepository: VaultRepository? = null,
     spaceId: PersonaId? = null,
+    defaultSpaceId: PersonaId? = null,
     onOpenSource: ((DocId) -> Unit)? = null,
     noteEditStates: MutableMap<String, NoteEditCardState>? = null,
+    questionAnswers: MutableMap<String, String>? = null,
+    onQuickReply: ((String) -> Unit)? = null,
+    onApprovePlan: ((String) -> Unit)? = null,
+    onApprovalResolved: (() -> Unit)? = null,
 ) {
     val richBlocks = remember(message.displayText) { splitRichBlocks(message.displayText) }
     val hasRichBlocks =
         richBlocks.size > 1 || richBlocks.any { it !is RichBlock.Markdown }
+    val indexedNoteEdits =
+        remember(message.id, richBlocks) {
+            richBlocks.mapIndexedNotNull { idx, block ->
+                (block as? RichBlock.NoteEdit)?.let { IndexedNoteEdit("${message.id}:$idx", it.proposal) }
+            }
+        }
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surface,
@@ -263,6 +276,18 @@ public fun AssistantBubble(
                     activeMatchOccurrence = activeMatchOccurrence,
                 )
             } else {
+                if (indexedNoteEdits.size >= 2) {
+                    MultiNoteDiffReviewBar(
+                        edits = indexedNoteEdits,
+                        persistedStates = noteEditStates,
+                        vaultRepository = vaultRepository,
+                        spaceId = spaceId,
+                        defaultSpaceId = defaultSpaceId,
+                        onOpenSource = onOpenSource,
+                        onApprovalResolved = onApprovalResolved,
+                    )
+                }
+                val scope = rememberCoroutineScope()
                 var seenMatches = 0
                 richBlocks.forEachIndexed { index, block ->
                     when (block) {
@@ -301,9 +326,88 @@ public fun AssistantBubble(
                                 proposal = block.proposal,
                                 vaultRepository = vaultRepository,
                                 spaceId = spaceId,
+                                defaultSpaceId = defaultSpaceId,
                                 onOpenSource = onOpenSource,
                                 persistedStates = noteEditStates,
+                                onResolved = {
+                                    val allDone =
+                                        indexedNoteEdits.all { e ->
+                                            val d = noteEditStates?.get(e.stateKey)?.decision
+                                            d == NoteEditDecision.APPROVED || d == NoteEditDecision.REJECTED
+                                        }
+                                    if (allDone) onApprovalResolved?.invoke()
+                                },
                             )
+                        is RichBlock.Plan -> {
+                            val planKey = "${message.id}:$index:plan"
+                            val savedKey = "$planKey:saved"
+                            var saving by remember(planKey) { mutableStateOf(false) }
+                            var saved by remember(planKey) {
+                                mutableStateOf(questionAnswers?.containsKey(savedKey) == true)
+                            }
+                            var approved by remember(planKey) {
+                                mutableStateOf(questionAnswers?.containsKey(planKey) == true)
+                            }
+                            PlanCard(
+                                block = block,
+                                approved = approved,
+                                savedToKnowledge = saved,
+                                onApproveAndRun =
+                                    onApprovePlan?.let { runPlan ->
+                                        {
+                                            approved = true
+                                            questionAnswers?.set(planKey, "approved")
+                                            onApprovalResolved?.invoke()
+                                            runPlan("Approved plan \"${block.title}\" — proceed and execute the steps.")
+                                        }
+                                    },
+                                onSaveToKnowledge =
+                                    vaultRepository?.let { repo ->
+                                        {
+                                            if (!saved && !saving) {
+                                                saving = true
+                                                scope.launch {
+                                                    try {
+                                                        repo.createDocument(
+                                                            NewDocument(
+                                                                kind = DocumentKind.NOTE,
+                                                                title = block.title,
+                                                                bodyMd = block.rawMarkdown,
+                                                                personaId = spaceId,
+                                                            ),
+                                                        )
+                                                        saved = true
+                                                        questionAnswers?.set(savedKey, "saved")
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (_: Exception) {
+                                                        // Leave unsaved on lock/error.
+                                                    } finally {
+                                                        saving = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                            )
+                        }
+                        is RichBlock.Question -> {
+                            val qKey = "${message.id}:$index:question"
+                            var localSelected by remember(qKey) { mutableStateOf(questionAnswers?.get(qKey)) }
+                            val selected = questionAnswers?.get(qKey) ?: localSelected
+                            QuestionCard(
+                                block = block,
+                                selectedAnswer = selected,
+                                onAnswer =
+                                    onQuickReply?.let { reply ->
+                                        { chosen ->
+                                            localSelected = chosen
+                                            questionAnswers?.set(qKey, chosen)
+                                            reply(chosen)
+                                        }
+                                    },
+                            )
+                        }
                     }
                 }
                 ExpandedCitationExcerpts(
@@ -345,17 +449,19 @@ private fun VaultNoteEditProposalBlock(
     proposal: ProposedNoteEdit,
     vaultRepository: VaultRepository?,
     spaceId: PersonaId?,
+    defaultSpaceId: PersonaId?,
     onOpenSource: ((DocId) -> Unit)?,
     persistedStates: MutableMap<String, NoteEditCardState>?,
+    onResolved: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var originalBody by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+    var originalBody by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId, defaultSpaceId) {
         mutableStateOf<String?>(null)
     }
-    var baselineDocId by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+    var baselineDocId by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId, defaultSpaceId) {
         mutableStateOf<DocId?>(null)
     }
-    var isLoading by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+    var isLoading by remember(stateKey, proposal.noteTitle, vaultRepository, spaceId, defaultSpaceId) {
         mutableStateOf(vaultRepository != null)
     }
     var localState by remember(stateKey, proposal) {
@@ -368,14 +474,14 @@ private fun VaultNoteEditProposalBlock(
         persistedStates?.set(stateKey, next)
     }
 
-    LaunchedEffect(stateKey, proposal.noteTitle, vaultRepository, spaceId) {
+    LaunchedEffect(stateKey, proposal.noteTitle, vaultRepository, spaceId, defaultSpaceId) {
         if (vaultRepository == null) {
             isLoading = false
             return@LaunchedEffect
         }
         isLoading = true
         try {
-            val existing = findNoteInSpace(vaultRepository, spaceId, proposal.noteTitle)
+            val existing = findNoteInSpace(vaultRepository, spaceId, proposal.noteTitle, defaultSpaceId)
             baselineDocId = existing?.id
             originalBody = existing?.bodyMd
         } finally {
@@ -404,14 +510,22 @@ private fun VaultNoteEditProposalBlock(
                                 expectedDocId = baselineDocId,
                                 expectedOriginalBody = originalBody,
                                 checkBaseline = true,
+                                defaultSpaceId = defaultSpaceId,
                             )
                         baselineDocId = doc.id
                         originalBody = doc.bodyMd
                         updateState(NoteEditCardState(NoteEditDecision.APPROVED, doc.id))
+                        onResolved()
                     } catch (cancelled: CancellationException) {
+                        if ((persistedStates?.get(stateKey) ?: localState).decision == NoteEditDecision.SAVING) {
+                            updateState(cardState.copy(decision = NoteEditDecision.PENDING))
+                        }
                         throw cancelled
                     } catch (_: NoteEditConflictException) {
-                        val refreshed = runCatching { findNoteInSpace(repo, spaceId, proposal.noteTitle) }.getOrNull()
+                        val refreshed =
+                            runCatching {
+                                findNoteInSpace(repo, spaceId, proposal.noteTitle, defaultSpaceId)
+                            }.getOrNull()
                         baselineDocId = refreshed?.id
                         originalBody = refreshed?.bodyMd
                         updateState(cardState.copy(decision = NoteEditDecision.CONFLICT))
@@ -421,7 +535,10 @@ private fun VaultNoteEditProposalBlock(
                 }
             }
         },
-        onReject = { updateState(cardState.copy(decision = NoteEditDecision.REJECTED)) },
+        onReject = {
+            updateState(cardState.copy(decision = NoteEditDecision.REJECTED))
+            onResolved()
+        },
         onOpenNote = onOpenSource,
         writtenDocId = cardState.writtenDocId,
     )

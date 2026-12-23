@@ -130,6 +130,7 @@ public class TemporaryChatController(
                             spaceId = spaceId,
                             answerScope = answerScope,
                             modelId = modelId,
+                            ownerId = EPHEMERAL_DOC_ID,
                             onActivity = { steps = it },
                             onCitations = { retrievedMap = it },
                             onDone = { stopReason = it },
@@ -275,7 +276,7 @@ public class TemporaryChatController(
     public fun stop() {
         val job = synchronized(monitor) { activeJob }
         job?.cancel()
-        scope.launch { runCatching { pipeline.cancel() } }
+        scope.launch { runCatching { pipeline.cancelEphemeral(EPHEMERAL_DOC_ID) } }
     }
 
     /** Clears all in-memory messages and cancels any active generation immediately. */
@@ -291,7 +292,7 @@ public class TemporaryChatController(
                 activeJob.also { activeJob = null }
             }
         job?.cancel()
-        scope.launch { runCatching { pipeline.cancel() } }
+        scope.launch { runCatching { pipeline.cancelEphemeral(EPHEMERAL_DOC_ID) } }
     }
 
     /** Called synchronously on vault HIGH lock or session close: wipes all memory without any disk flush. */

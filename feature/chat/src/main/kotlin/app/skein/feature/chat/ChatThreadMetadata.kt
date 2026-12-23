@@ -11,17 +11,37 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 
+/** T3-style per-chat interaction mode persisted in encrypted chat frontmatter. */
+public enum class ChatInteractionMode(
+    public val label: String,
+    public val wire: String,
+) {
+    CHAT("Chat", "chat"),
+    PLAN("Plan", "plan"),
+    AGENT("Agent", "agent"),
+    ;
+
+    public companion object {
+        public fun fromWire(raw: String?): ChatInteractionMode =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: CHAT
+    }
+}
+
 /**
  * Per-chat thread metadata stored inside the chat document's encrypted frontmatter:
  * pinned/archived/snoozed state for sidebar organization, optional per-chat model
- * choice, and optional parent link for side chats. Preserves all unrelated frontmatter keys.
+ * choice, interaction mode (Chat/Plan/Agent), branch provenance, and optional parent
+ * link for side chats. Preserves all unrelated frontmatter keys.
  */
 public object ChatThreadMetadata {
     public const val PINNED_KEY: String = "skein_pinned"
     public const val ARCHIVED_KEY: String = "skein_archived"
     public const val MODEL_ID_KEY: String = "skein_model_id"
     public const val PARENT_CHAT_ID_KEY: String = "skein_parent_chat_id"
+    public const val FORKED_FROM_CHAT_ID_KEY: String = "skein_forked_from_chat_id"
     public const val SNOOZED_UNTIL_KEY: String = "skein_snoozed_until"
+    public const val INTERACTION_MODE_KEY: String = "skein_interaction_mode"
+    public const val NEEDS_APPROVAL_KEY: String = "skein_needs_approval"
 
     public fun isPinned(document: Document): Boolean =
         (document.frontmatter[PINNED_KEY] as? JsonPrimitive)?.booleanOrNull ?: false
@@ -35,6 +55,16 @@ public object ChatThreadMetadata {
     /** Non-null when [document] is a side chat anchored to another conversation. */
     public fun parentChatId(document: Document): DocId? =
         (document.frontmatter[PARENT_CHAT_ID_KEY] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    /** Non-null when [document] was branched or compacted from an earlier conversation. */
+    public fun forkedFromChatId(document: Document): DocId? =
+        (document.frontmatter[FORKED_FROM_CHAT_ID_KEY] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    public fun interactionMode(document: Document): ChatInteractionMode =
+        ChatInteractionMode.fromWire((document.frontmatter[INTERACTION_MODE_KEY] as? JsonPrimitive)?.contentOrNull)
+
+    public fun needsApproval(document: Document): Boolean =
+        (document.frontmatter[NEEDS_APPROVAL_KEY] as? JsonPrimitive)?.booleanOrNull ?: false
 
     /** Epoch millis until which this thread is snoozed, or null when not snoozed. */
     public fun snoozedUntilMillis(document: Document): Long? =
@@ -123,6 +153,44 @@ public object ChatThreadMetadata {
                 updated.remove(MODEL_ID_KEY)
             } else {
                 updated[MODEL_ID_KEY] = JsonPrimitive(cleaned)
+            }
+            repository.updateFrontmatter(chatId, JsonObject(updated))
+        }
+    }
+
+    /** Updates the chat's interaction mode (Chat, Plan, or Agent) in encrypted frontmatter. */
+    public suspend fun setInteractionMode(
+        repository: VaultRepository,
+        chatId: String,
+        mode: ChatInteractionMode,
+    ) {
+        repository.transaction {
+            val chat = repository.getDocument(chatId) ?: return@transaction
+            require(chat.kind == DocumentKind.CHAT)
+            val updated = chat.frontmatter.toMutableMap()
+            if (mode == ChatInteractionMode.CHAT) {
+                updated.remove(INTERACTION_MODE_KEY)
+            } else {
+                updated[INTERACTION_MODE_KEY] = JsonPrimitive(mode.wire)
+            }
+            repository.updateFrontmatter(chatId, JsonObject(updated))
+        }
+    }
+
+    /** Marks or clears whether a thread currently has a pending user approval card. */
+    public suspend fun setNeedsApproval(
+        repository: VaultRepository,
+        chatId: String,
+        needsApproval: Boolean,
+    ) {
+        repository.transaction {
+            val chat = repository.getDocument(chatId) ?: return@transaction
+            require(chat.kind == DocumentKind.CHAT)
+            val updated = chat.frontmatter.toMutableMap()
+            if (needsApproval) {
+                updated[NEEDS_APPROVAL_KEY] = JsonPrimitive(true)
+            } else {
+                updated.remove(NEEDS_APPROVAL_KEY)
             }
             repository.updateFrontmatter(chatId, JsonObject(updated))
         }

@@ -75,11 +75,7 @@ dependencies {
     // concrete `LlamaCppEngine` is supplied by `:app`'s composition root
     // (`skein-whg8`).
     implementation(project(":core:model"))
-
-    // `CitationParser`/`CitationRecords`/`Segment` (skein-n5q, E5.I16) live
-    // in `:core:rag`, which is NOT the banned `:core:inference`/`:core:ipc`
-    // — it depends only on `:core:model` + `:core:security` (PromptGuard),
-    // neither of which touches llama.cpp or the isolated-service AIDL.
+    implementation(project(":core:agent"))
     implementation(project(":core:rag"))
 
     // E7.I2: `MarkdownAst`/`MarkdownRenderer` for the message list.

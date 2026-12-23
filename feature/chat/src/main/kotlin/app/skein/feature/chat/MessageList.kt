@@ -86,7 +86,11 @@ public fun MessageList(
     onBranchFromMessage: ((messageId: String) -> Unit)? = null,
     vaultRepository: VaultRepository? = null,
     spaceId: PersonaId? = null,
+    defaultSpaceId: PersonaId? = null,
     onOpenSource: ((DocId) -> Unit)? = null,
+    onQuickReply: ((String) -> Unit)? = null,
+    onApprovePlan: ((String) -> Unit)? = null,
+    onApprovalResolved: (() -> Unit)? = null,
 ) {
     // Restore by message identity, not the numeric index (new turns prepend in reverse layout).
     // Only a canonical id, an offset and a flag enter saved state; transcript text never does.
@@ -140,6 +144,7 @@ public fun MessageList(
     val lastUserId = messages.lastOrNull { it.role == Role.USER }?.id
     val lastAssistantId = messages.lastOrNull { it.role == Role.ASSISTANT }?.id
     val noteEditStates = remember { mutableStateMapOf<String, NoteEditCardState>() }
+    val questionAnswers = remember { mutableStateMapOf<String, String>() }
 
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -277,8 +282,14 @@ public fun MessageList(
                                         activeMatchOccurrence = activeOccurrence,
                                         vaultRepository = vaultRepository,
                                         spaceId = spaceId,
+                                        defaultSpaceId = defaultSpaceId,
                                         onOpenSource = onOpenSource,
                                         noteEditStates = noteEditStates,
+                                        questionAnswers = questionAnswers,
+                                        onQuickReply = onQuickReply,
+                                        onApprovePlan = onApprovePlan,
+                                        onApprovalResolved =
+                                            if (message.id == lastAssistantId) onApprovalResolved else null,
                                         modifier =
                                             if (onBranchFromMessage != null) {
                                                 Modifier.combinedClickable(

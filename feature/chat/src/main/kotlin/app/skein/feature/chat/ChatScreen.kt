@@ -3,10 +3,19 @@
 // Composables in this module; owns no business logic of its own.
 package app.skein.feature.chat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -23,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -36,11 +46,19 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAction
 import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinDropdownMenu
 import app.skein.core.designsystem.components.SkeinNotice
+import app.skein.core.designsystem.components.rememberSkeinMenuAnchor
+import app.skein.core.designsystem.components.skeinMenuAnchor
+import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.SkeinSize
+import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.ImportService
@@ -51,10 +69,13 @@ import app.skein.feature.chat.drafts.DraftComposerState
 import app.skein.feature.chat.drafts.DraftLoadState
 import app.skein.feature.editor.autocomplete.Suggestion
 import app.skein.feature.shell.host.entryBottomObstruction
+import kotlinx.coroutines.launch
 
 public const val CHAT_SCREEN_TEST_TAG: String = "app.skein.feature.chat.ChatScreen"
 public const val ERROR_BANNER_TEST_TAG: String = "app.skein.feature.chat.ErrorBanner"
 public const val RETRY_BUTTON_TEST_TAG: String = "app.skein.feature.chat.RetryButton"
+public const val CHAT_MODE_CHIP_TEST_TAG: String = "app.skein.feature.chat.ModeChip"
+public const val ACTIVE_PEER_NOTE_CHIP_TEST_TAG: String = "app.skein.feature.chat.ActivePeerNoteChip"
 
 public const val SERVICE_DIED_BANNER_TEXT: String = "Couldn't finish the answer. The model had to restart."
 public const val ENGINE_ERROR_BANNER_TEXT: String = "Couldn't finish the answer."
@@ -111,6 +132,12 @@ public fun ChatScreen(
     onEditAndFork: ((messageId: String) -> Unit)? = null,
     onBranchFromMessage: ((messageId: String) -> Unit)? = null,
     spaceId: PersonaId? = null,
+    defaultSpaceId: PersonaId? = null,
+    interactionMode: ChatInteractionMode = ChatInteractionMode.CHAT,
+    onSelectMode: ((ChatInteractionMode) -> Unit)? = null,
+    onBeforePlanApprove: (suspend () -> Unit)? = null,
+    onApprovalResolved: (() -> Unit)? = null,
+    activePeerNote: Pair<DocId, String>? = null,
     presentation: ChatViewModel? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -155,6 +182,13 @@ public fun ChatScreen(
         activeFindIndex = if (findMatches.isEmpty()) 0 else findMatches.lastIndex
     }
     val activeFindMatch = findMatches.getOrNull(activeFindIndex)
+    var localInsertSeq by remember(docId) { mutableIntStateOf(0) }
+    var mergedInsert by remember(docId) { mutableStateOf<Pair<Int, String>?>(null) }
+    LaunchedEffect(insertedText) {
+        val ext = insertedText ?: return@LaunchedEffect
+        localInsertSeq++
+        mergedInsert = localInsertSeq to ext.second
+    }
     Column(
         modifier =
             modifier
@@ -223,7 +257,22 @@ public fun ChatScreen(
                 onBranchFromMessage = onBranchFromMessage,
                 vaultRepository = vaultRepository,
                 spaceId = spaceId,
+                defaultSpaceId = defaultSpaceId,
                 onOpenSource = onOpenSource,
+                onQuickReply = viewModel::send,
+                onApprovePlan = { prompt ->
+                    scope.launch {
+                        if (interactionMode == ChatInteractionMode.PLAN) {
+                            if (onBeforePlanApprove != null) {
+                                onBeforePlanApprove()
+                            } else {
+                                onSelectMode?.invoke(ChatInteractionMode.AGENT)
+                            }
+                        }
+                        viewModel.send(prompt)
+                    }
+                },
+                onApprovalResolved = onApprovalResolved,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
@@ -234,6 +283,15 @@ public fun ChatScreen(
             ) {
                 Column(Modifier.onSizeChanged { contextHeight = it.height }) {
                     DraftLoadNotice(composerState)
+                    activePeerNote?.let { (_, noteTitle) ->
+                        ActivePeerNoteBar(
+                            noteTitle = noteTitle,
+                            onReference = {
+                                localInsertSeq++
+                                mergedInsert = localInsertSeq to "[[$noteTitle]]"
+                            },
+                        )
+                    }
                 }
                 ChatBottomBar(
                     isGenerating = viewModel.isGenerating,
@@ -256,10 +314,16 @@ public fun ChatScreen(
                     onCancelQueuedFollowUp = viewModel::cancelQueuedFollowUp,
                     onSendQueuedFollowUp = viewModel::sendQueuedFollowUpNow,
                     threadSuggest = threadSuggest,
-                    insertedText = insertedText,
+                    insertedText = mergedInsert,
                     modifier = Modifier.fillMaxWidth(),
                     controls = {
                         contextChip()
+                        if (onSelectMode != null) {
+                            ChatModeChip(
+                                mode = interactionMode,
+                                onSelectMode = onSelectMode,
+                            )
+                        }
                         ChatModelIndicator(
                             modelStatus,
                             Modifier.weight(1f, fill = false),
@@ -319,6 +383,119 @@ internal fun DraftLoadNotice(composer: DraftComposerState?) {
             title = "Draft couldn't be loaded",
             body = "Try loading it again before writing a message.",
             action = SkeinAction("Try again", onClick = composer::retryLoad),
+        )
+    }
+}
+
+@Composable
+private fun ChatModeChip(
+    mode: ChatInteractionMode,
+    onSelectMode: (ChatInteractionMode) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val anchor = rememberSkeinMenuAnchor()
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    val active = mode != ChatInteractionMode.CHAT
+
+    Box(Modifier.padding(end = SkeinSpacing.space4).skeinMenuAnchor(anchor)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
+            modifier =
+                Modifier
+                    .clip(shape)
+                    .background(if (active) colors.secondaryContainer else colors.surfaceContainerLow)
+                    .border(SkeinSize.hairline, colors.outlineVariant, shape)
+                    .clickable { expanded = true }
+                    .testTag(CHAT_MODE_CHIP_TEST_TAG)
+                    .padding(horizontal = SkeinSpacing.space8, vertical = 6.dp),
+        ) {
+            Text(
+                text = mode.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        SkeinDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            anchorBounds = anchor.boundsInWindow,
+        ) {
+            ChatInteractionMode.entries.forEach { option ->
+                val desc =
+                    when (option) {
+                        ChatInteractionMode.CHAT -> "Direct conversation"
+                        ChatInteractionMode.PLAN -> "Plan steps & clarifying questions first"
+                        ChatInteractionMode.AGENT -> "Multi-step read-only vault search & edit diffs"
+                    }
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    trailingIcon =
+                        if (option == mode) {
+                            { Icon(painterResource(SkeinIcons.Check), contentDescription = null) }
+                        } else {
+                            null
+                        },
+                    onClick = {
+                        expanded = false
+                        onSelectMode(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivePeerNoteBar(
+    noteTitle: String,
+    onReference: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space4)
+                .clip(shape)
+                .background(colors.surfaceContainerLow)
+                .border(SkeinSize.hairline, colors.outlineVariant, shape)
+                .clickable(onClick = onReference)
+                .testTag(ACTIVE_PEER_NOTE_CHIP_TEST_TAG)
+                .padding(horizontal = SkeinSpacing.space12, vertical = 6.dp),
+    ) {
+        Icon(
+            painter = painterResource(SkeinIcons.Note),
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(SkeinSize.iconChip),
+        )
+        Text(
+            text = "Viewing: [[$noteTitle]]",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "Reference",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.primary,
         )
     }
 }

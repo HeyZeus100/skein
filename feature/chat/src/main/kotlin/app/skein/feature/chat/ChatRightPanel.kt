@@ -2,12 +2,16 @@ package app.skein.feature.chat
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,6 +21,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +38,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinTextButton
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.designsystem.theme.SkeinSpacing
@@ -40,6 +46,9 @@ import app.skein.core.model.DocId
 import app.skein.core.model.Document
 import app.skein.core.model.Retrieved
 import app.skein.feature.shell.host.entryBottomPadding
+
+public const val CONTEXT_GAUGE_TEST_TAG: String = "app.skein.feature.chat.ContextGauge"
+public const val COMPACT_THREAD_BUTTON_TEST_TAG: String = "app.skein.feature.chat.CompactThreadButton"
 
 public enum class RightPanelTab(
     public val label: String,
@@ -69,6 +78,10 @@ internal fun ChatRightPanel(
     knowledgeChangeFailed: Boolean,
     onKnowledgeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    contextTokensUsed: Int? = null,
+    contextLength: Int? = null,
+    onCompactChat: (() -> Unit)? = null,
+    onOpenBeside: ((DocId) -> Unit)? = null,
 ) {
     var selectedTab by remember { mutableStateOf(RightPanelTab.CONTEXT) }
     val colors = MaterialTheme.colorScheme
@@ -116,17 +129,27 @@ internal fun ChatRightPanel(
         HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
         when (selectedTab) {
             RightPanelTab.CONTEXT ->
-                ContextPanel(
-                    items = items,
-                    onOpenSource = onOpenSource,
-                    knowledgeEnabled = knowledgeEnabled,
-                    hasTurn = hasTurn,
-                    scrollState = scrollState,
-                    knowledgeChangePending = knowledgeChangePending,
-                    knowledgeChangeFailed = knowledgeChangeFailed,
-                    onKnowledgeChange = onKnowledgeChange,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
+                Column(Modifier.fillMaxWidth().weight(1f)) {
+                    if (contextTokensUsed != null && contextLength != null && contextLength > 0) {
+                        ContextUsageGauge(
+                            usedTokens = contextTokensUsed,
+                            maxTokens = contextLength,
+                            onCompactChat = onCompactChat,
+                        )
+                        HorizontalDivider(thickness = SkeinSize.hairline, color = colors.outlineVariant)
+                    }
+                    ContextPanel(
+                        items = items,
+                        onOpenSource = onOpenSource,
+                        knowledgeEnabled = knowledgeEnabled,
+                        hasTurn = hasTurn,
+                        scrollState = scrollState,
+                        knowledgeChangePending = knowledgeChangePending,
+                        knowledgeChangeFailed = knowledgeChangeFailed,
+                        onKnowledgeChange = onKnowledgeChange,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
+                }
             RightPanelTab.ACTIVITY ->
                 Column(
                     verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
@@ -221,6 +244,16 @@ internal fun ChatRightPanel(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (onOpenBeside != null) {
+                                    IconButton(onClick = { onOpenBeside(note.id) }) {
+                                        Icon(
+                                            painter = painterResource(SkeinIcons.Split),
+                                            contentDescription = "Open ${note.title.ifBlank { "note" }} beside chat",
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(SkeinSize.iconChip),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -228,3 +261,72 @@ internal fun ChatRightPanel(
         }
     }
 }
+
+/** Deterministic, zero-animation context window usage meter with one-tap `/compact` action. */
+@Composable
+internal fun ContextUsageGauge(
+    usedTokens: Int,
+    maxTokens: Int,
+    onCompactChat: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val ratio = (usedTokens.toFloat() / maxTokens.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val percent = (ratio * 100f).toInt()
+    val barColor = if (percent >= 80) colors.error else colors.primary
+    val shape = MaterialTheme.shapes.extraSmall
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .testTag(CONTEXT_GAUGE_TEST_TAG)
+                .padding(horizontal = SkeinSpacing.space12, vertical = SkeinSpacing.space8),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Context · ${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} ($percent%)",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (percent >= 80) colors.error else colors.onSurfaceVariant,
+            )
+            if (onCompactChat != null) {
+                SkeinTextButton(
+                    onClick = onCompactChat,
+                    modifier = Modifier.testTag(COMPACT_THREAD_BUTTON_TEST_TAG),
+                ) {
+                    Text("Compact")
+                }
+            }
+        }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(shape)
+                    .background(colors.surfaceContainerHigh)
+                    .border(SkeinSize.hairline, colors.outlineVariant, shape),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth(ratio.coerceAtLeast(0.02f))
+                        .fillMaxHeight()
+                        .background(barColor),
+            )
+        }
+    }
+}
+
+internal fun formatTokenCount(tokens: Int): String =
+    if (tokens >= 1_000) {
+        val tenths = (tokens + 50) / 100
+        "${tenths / 10}.${tenths % 10}k"
+    } else {
+        tokens.toString()
+    }

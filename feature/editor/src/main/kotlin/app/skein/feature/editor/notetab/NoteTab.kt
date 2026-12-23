@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -68,16 +69,19 @@ import app.skein.core.export.pdf.PdfExportService
 import app.skein.core.markdown.render.MarkdownStyle
 import app.skein.core.model.DocId
 import app.skein.core.model.IndexStore
+import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
 import app.skein.core.vault.session.UnlockState
 import app.skein.feature.editor.SkeinEditor
 import app.skein.feature.editor.backlinks.BacklinksDrawer
+import app.skein.feature.editor.frontmatter.FrontmatterBlock
 import app.skein.feature.editor.share.SaveAsFormat
 import app.skein.feature.editor.share.ShareIntents
 import app.skein.feature.shell.input.SecureTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -124,6 +128,8 @@ public fun NoteTab(
     navigationIcon: (@Composable () -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     noteDeletions: NoteDeletionRegistry? = null,
+    inlineAiRunner: InlineAiRunner? = null,
+    onAskInChat: ((noteTitle: String, snippet: String, noteSpaceId: PersonaId?) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val state =
@@ -180,6 +186,16 @@ public fun NoteTab(
 
     val context = LocalContext.current
     var pendingSaveAsFormat by remember { mutableStateOf<SaveAsFormat?>(null) }
+    var inlineAiBusy by remember(docId) { mutableStateOf(false) }
+    var inlineAiError by remember(docId) { mutableStateOf<String?>(null) }
+    var inlineAiProposal by remember(docId) { mutableStateOf<InlineAiProposal?>(null) }
+    var inlineAiJob by remember(docId) { mutableStateOf<Job?>(null) }
+    DisposableEffect(docId) {
+        onDispose {
+            inlineAiJob?.cancel()
+            inlineAiJob = null
+        }
+    }
     val saveAsLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val format = pendingSaveAsFormat
@@ -203,6 +219,12 @@ public fun NoteTab(
             }
         }
 
+    val editorValue = state.editorState.value
+    val bodyStart = FrontmatterBlock.bodyStart(editorValue.text)
+    val selMin = editorValue.selection.min.coerceAtLeast(bodyStart)
+    val selMax = editorValue.selection.max.coerceAtLeast(bodyStart)
+    val hasSelection = selMax > selMin
+
     Column(
         modifier = modifier.fillMaxSize().testTag(NoteTabTestTags.ROOT),
     ) {
@@ -213,6 +235,105 @@ public fun NoteTab(
             onOpenGraph = { onOpenGraph(docId) },
             shareMenuEnabled = unlocked,
             onDelete = onDelete,
+            inlineAiButton =
+                if (inlineAiRunner != null || onAskInChat != null) {
+                    {
+                        InlineAiMenuButton(
+                            enabled = unlocked && !state.loading && state.loadError == null,
+                            busy = inlineAiBusy,
+                            hasSelection = hasSelection,
+                            canTransform = inlineAiRunner != null,
+                            onRunAction = { action ->
+                                val runner = inlineAiRunner ?: return@InlineAiMenuButton
+                                val fullText = state.editorState.value.text
+                                val bStart = FrontmatterBlock.bodyStart(fullText)
+                                val curSel = state.editorState.value.selection
+                                val start = if (curSel.max > curSel.min) curSel.min.coerceAtLeast(bStart) else bStart
+                                val end =
+                                    if (curSel.max >
+                                        curSel.min
+                                    ) {
+                                        curSel.max.coerceAtLeast(bStart)
+                                    } else {
+                                        fullText.length
+                                    }
+                                val targetText = fullText.substring(start, end)
+                                if (targetText.isBlank()) {
+                                    inlineAiError = "Add some text to this note first."
+                                    return@InlineAiMenuButton
+                                }
+                                inlineAiBusy = true
+                                inlineAiError = null
+                                inlineAiProposal = null
+                                inlineAiJob?.cancel()
+                                inlineAiJob =
+                                    scope.launch {
+                                        try {
+                                            val res =
+                                                runner.transform(
+                                                    action = action,
+                                                    noteTitle = state.title.ifBlank { "Untitled" },
+                                                    selectedText = targetText,
+                                                    fullNoteContext = fullText.substring(bStart),
+                                                    spaceId = state.spaceId,
+                                                )
+                                            res.fold(
+                                                onSuccess = { proposed ->
+                                                    val rawCleaned = proposed.trim()
+                                                    val cleaned =
+                                                        if (bStart == 0 && start == 0) {
+                                                            stripLeadingFrontmatterBlock(rawCleaned).trim()
+                                                        } else {
+                                                            rawCleaned
+                                                        }
+                                                    if (cleaned.isEmpty()) {
+                                                        inlineAiError = "The model returned an empty suggestion."
+                                                    } else {
+                                                        inlineAiProposal =
+                                                            InlineAiProposal(
+                                                                action = action,
+                                                                startOffset = start,
+                                                                endOffset = end,
+                                                                originalText = targetText,
+                                                                proposedText = cleaned,
+                                                            )
+                                                    }
+                                                },
+                                                onFailure = {
+                                                    inlineAiError =
+                                                        "Inline AI couldn't run right now. Check that a model is ready."
+                                                },
+                                            )
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } finally {
+                                            inlineAiBusy = false
+                                        }
+                                    }
+                            },
+                            onAskInChat =
+                                onAskInChat?.let { ask ->
+                                    {
+                                        val fullText = state.editorState.value.text
+                                        val bStart = FrontmatterBlock.bodyStart(fullText)
+                                        val curSel = state.editorState.value.selection
+                                        val snippet =
+                                            if (curSel.max > curSel.min) {
+                                                fullText.substring(
+                                                    curSel.min.coerceAtLeast(bStart),
+                                                    curSel.max.coerceAtLeast(bStart),
+                                                )
+                                            } else {
+                                                fullText.substring(bStart).take(1_200)
+                                            }
+                                        ask(state.title.ifBlank { "Untitled" }, snippet, state.spaceId)
+                                    }
+                                },
+                        )
+                    }
+                } else {
+                    null
+                },
             onShareAsText = {
                 context.startActivity(ShareIntents.chooser(state.shareAsTextIntent(), title = state.title))
             },
@@ -230,6 +351,52 @@ public fun NoteTab(
             },
         )
         HorizontalDivider()
+        if (inlineAiBusy) {
+            Text(
+                text = "Generating inline suggestion…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        inlineAiError?.let { err ->
+            SkeinNotice(
+                title = "Inline AI unavailable",
+                body = err,
+                action = SkeinAction("Dismiss") { inlineAiError = null },
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+        inlineAiProposal?.let { proposal ->
+            InlineAiDiffCard(
+                actionLabel = proposal.action.label,
+                originalText = proposal.originalText,
+                proposedText = proposal.proposedText,
+                onAccept = {
+                    val cur = state.editorState.value
+                    val text = cur.text
+                    val safeStart = proposal.startOffset.coerceIn(0, text.length)
+                    val safeEnd = proposal.endOffset.coerceIn(safeStart, text.length)
+                    if (text.substring(safeStart, safeEnd) == proposal.originalText) {
+                        val updated =
+                            text.substring(0, safeStart) +
+                                proposal.proposedText +
+                                text.substring(safeEnd)
+                        state.editorState.onValueChange(
+                            cur.copy(
+                                text = updated,
+                                selection = TextRange(safeStart + proposal.proposedText.length),
+                            ),
+                        )
+                        inlineAiProposal = null
+                    } else {
+                        inlineAiProposal = null
+                        inlineAiError = "The note changed while previewing. Run Inline AI again."
+                    }
+                },
+                onDiscard = { inlineAiProposal = null },
+            )
+        }
         state.linkNotice?.let { notice ->
             SkeinNotice(
                 title = "Link unavailable",
@@ -299,6 +466,7 @@ private fun NoteTabHeader(
     onSaveAs: (SaveAsFormat) -> Unit,
     onExportPdf: () -> Unit,
     onDelete: (() -> Unit)?,
+    inlineAiButton: (@Composable () -> Unit)? = null,
 ) {
     val glyphs = LocalSkeinTokens.current.glyphs
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -314,6 +482,7 @@ private fun NoteTabHeader(
                 singleLine = true,
                 textStyle = MaterialTheme.typography.titleMedium,
             )
+            inlineAiButton?.invoke()
             ShareMenuButton(
                 enabled = shareMenuEnabled,
                 onShareAsText = onShareAsText,
