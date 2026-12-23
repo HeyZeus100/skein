@@ -1,9 +1,6 @@
 package app.skein
 
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -50,10 +47,7 @@ class MainActivityDocumentDeleteTest {
         val note = runBlocking { app.repository.createDocument(NewDocument(DocumentKind.NOTE, "Keep note", "Body")) }
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitTag(ChatEntryTestTags.LANDING)
-            composeRule
-                .onNode(
-                    hasText(chat.title) and hasAnyAncestor(hasTestTag(ChatEntryTestTags.LANDING)),
-                ).performClick()
+            composeRule.openChatFromSidebar(chat.title)
             awaitTag(ChatEntryTestTags.DELETE_MENU)
             composeRule.onNodeWithTag(ChatEntryTestTags.DELETE_MENU).performClick()
             composeRule.onNodeWithText("Delete…").performClick()

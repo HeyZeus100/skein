@@ -36,6 +36,7 @@ import app.skein.core.navigation.ChatHomeKey
 import app.skein.core.navigation.ChatKey
 import app.skein.core.navigation.Destination
 import app.skein.core.navigation.SkeinId
+import app.skein.feature.chat.COMPOSER_CARD_TEST_TAG
 import app.skein.feature.chat.COMPOSER_TEST_TAG
 import app.skein.feature.chat.ChatKnowledge
 import app.skein.feature.chat.SEND_BUTTON_TEST_TAG
@@ -237,7 +238,10 @@ class ChatEntriesTest {
         size.value = EXPANDED
         setHost()
         composeRule.runOnIdle { shell.navigate { goTo(it, ChatKey(id(fold))) } }
-        composeRule.onNodeWithText("Chat about quantisation").assertIsDisplayed()
+        // The sidebar now lists chats first, so the title can be on screen twice; look in the list pane.
+        composeRule
+            .onNode(hasText("Chat about quantisation") and hasAnyAncestor(hasTestTag(ChatEntryTestTags.CONVERSATIONS)))
+            .assertIsDisplayed()
 
         runBlocking { vault.deleteDocument(fold.id) }
         composeRule.runOnIdle { shell.navigate { prune(it, fold.id) } }
@@ -322,7 +326,7 @@ class ChatEntriesTest {
             assertTrue("control fits the pane width", bounds.left >= pane.left && bounds.right <= pane.right)
         }
         assertTrue("toggle stays below the heading", toggle.top >= heading.bottom)
-        assertTrue("toggle stays above the composer", toggle.bottom <= composer.top + 1f)
+        assertTrue("toggle sits under the text, inside the composer card", toggle.top >= composer.bottom - 1f)
         assertTrue(
             "long draft scrolls within the one-line budget: $composer, one line=$oneLineHeight",
             composer.height <= oneLineHeight + 1f,
@@ -342,11 +346,12 @@ class ChatEntriesTest {
         val pane = composeRule.onNodeWithTag(ChatEntryTestTags.LANDING).fetchSemanticsNode().boundsInRoot
         val toggle = composeRule.onNodeWithTag(NEW_CHAT_KNOWLEDGE_TEST_TAG).fetchSemanticsNode().boundsInRoot
         val composer = composeRule.onNodeWithTag(COMPOSER_TEST_TAG).fetchSemanticsNode().boundsInRoot
+        val card = composeRule.onNodeWithTag(COMPOSER_CARD_TEST_TAG).fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "reading area keeps forty percent of the pane: pane=$pane toggle=$toggle composer=$composer",
-            toggle.top >= pane.top + pane.height * 0.4f,
+            "reading area keeps forty percent of the pane: pane=$pane card=$card composer=$composer",
+            card.top >= pane.top + pane.height * 0.4f,
         )
-        assertTrue("toggle stays above the composer", toggle.bottom <= composer.top + 1f)
+        assertTrue("toggle sits under the text, inside the composer card", toggle.top >= composer.bottom - 1f)
         composeRule.onNodeWithTag(SEND_BUTTON_TEST_TAG).assertIsDisplayed()
     }
 

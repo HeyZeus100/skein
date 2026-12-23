@@ -14,7 +14,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +66,7 @@ fun SkeinSnackbar(
                 modifier = Modifier.testTag(SKEIN_SNACKBAR_MESSAGE_TEST_TAG),
             )
             data.visuals.actionLabel?.let { label ->
-                TextButton(
+                SkeinTextButton(
                     onClick = { data.performAction() },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
                     modifier = Modifier.testTag(SKEIN_SNACKBAR_ACTION_TEST_TAG),

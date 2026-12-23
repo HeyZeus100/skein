@@ -31,6 +31,7 @@ import app.skein.core.navigation.SettingsCategory
 import app.skein.core.navigation.SettingsCategoryKey
 import app.skein.core.navigation.SettingsHomeKey
 import app.skein.core.navigation.SkeinKey
+import app.skein.feature.settings.FolderImportControls
 import app.skein.feature.settings.SettingsCategoryScreen
 import app.skein.feature.settings.SettingsViewModel
 import app.skein.feature.shell.host.EntryTopBar
@@ -41,6 +42,8 @@ import app.skein.feature.shell.host.entryBottomPadding
 class SettingsEntryDeps(
     val viewModel: SettingsViewModel,
     val appVersion: String,
+    /** skein-u838: "Import a folder…"; `null` (tests, previews) hides the row. */
+    val folderImport: FolderImportControls? = null,
 )
 
 object SettingsEntryTestTags {
@@ -155,6 +158,7 @@ private fun SettingsCategoryEntry(
             viewModel = deps.viewModel,
             appVersion = deps.appVersion,
             modifier = Modifier.weight(1f).fillMaxSize(),
+            folderImport = deps.folderImport,
         )
     }
 }

@@ -13,7 +13,7 @@
         theme to read them from, so they're the same hex literally.
     -->
     <style name="Theme.Skein.Launch" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F8FAFC</item>
+        <item name="android:windowBackground">#FCFCFC</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>

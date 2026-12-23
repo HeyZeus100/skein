@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.model.AuthorizationToken
 import app.skein.core.vault.key.VaultKeyProvider
 import app.skein.core.vault.session.UnlockManager
@@ -134,7 +134,7 @@ public fun VaultFactorRecoveryScreen(
                     )
                 FactorRecoveryPhase.READY ->
                     if (failedFactor != null && activity != null && managerState == UnlockState.RecoveryRequired) {
-                        Button(
+                        SkeinButton(
                             onClick = {
                                 if (phase == FactorRecoveryPhase.READY &&
                                     unlockManager.state.value == UnlockState.RecoveryRequired

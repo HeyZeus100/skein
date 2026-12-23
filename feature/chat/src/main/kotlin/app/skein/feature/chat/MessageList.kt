@@ -10,8 +10,11 @@
 // two sources of truth mutually exclusive without an artificial join.
 package app.skein.feature.chat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,10 +40,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinDropdownMenu
+import app.skein.core.designsystem.components.rememberSkeinMenuAnchor
+import app.skein.core.designsystem.components.skeinMenuAnchor
+import app.skein.core.designsystem.icons.SkeinIcons
+import app.skein.core.designsystem.theme.ChatActivityDisplayMode
+import app.skein.core.designsystem.theme.LocalChatActivityDisplayMode
 import app.skein.core.designsystem.theme.LocalSkeinColors
+import app.skein.core.designsystem.theme.SkeinSpacing
+import app.skein.core.model.DocId
+import app.skein.core.model.PersonaId
 import app.skein.core.model.Role
+import app.skein.core.model.VaultRepository
 import app.skein.core.navigation.SkeinId
 import kotlinx.coroutines.launch
 
@@ -50,6 +68,7 @@ public const val MESSAGE_LIST_TEST_TAG: String = "app.skein.feature.chat.Message
 /** Test tag for a message row's outer container, keyed by [ChatMessageUi.id]. */
 public fun messageRowTestTag(messageId: String): String = "app.skein.feature.chat.MessageRow.$messageId"
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 public fun MessageList(
     messages: List<ChatMessageUi>,
@@ -58,6 +77,15 @@ public fun MessageList(
     isExcerptExpanded: (messageId: String, marker: Int) -> Boolean,
     onCitationTap: (messageId: String, ChatCitation) -> Unit,
     modifier: Modifier = Modifier,
+    findQuery: String = "",
+    activeFindMatch: ChatFindMatch? = null,
+    latestActivitySteps: List<TurnActivityStep> = emptyList(),
+    activityDisplayMode: ChatActivityDisplayMode = LocalChatActivityDisplayMode.current,
+    onEditAndFork: ((messageId: String) -> Unit)? = null,
+    onBranchFromMessage: ((messageId: String) -> Unit)? = null,
+    vaultRepository: VaultRepository? = null,
+    spaceId: PersonaId? = null,
+    onOpenSource: ((DocId) -> Unit)? = null,
 ) {
     // Restore by message identity, not the numeric index (new turns prepend in reverse layout).
     // Only a canonical id, an offset and a flag enter saved state; transcript text never does.
@@ -73,6 +101,14 @@ public fun MessageList(
             else -> null
         }
     val itemKeys = listOfNotNull(liveKey) + messages.asReversed().map { it.id }
+    LaunchedEffect(activeFindMatch) {
+        val match = activeFindMatch ?: return@LaunchedEffect
+        val targetIndex = itemKeys.indexOf(match.messageId)
+        if (targetIndex >= 0) {
+            position.following = targetIndex == 0
+            listState.animateScrollToItem(targetIndex)
+        }
+    }
     LaunchedEffect(itemKeys) {
         if (itemKeys.isEmpty()) return@LaunchedEffect
         val index = if (position.following) 0 else itemKeys.indexOf(position.messageId).coerceAtLeast(0)
@@ -101,6 +137,10 @@ public fun MessageList(
     }
 
     val lastUserId = messages.lastOrNull { it.role == Role.USER }?.id
+    val lastAssistantId = messages.lastOrNull { it.role == Role.ASSISTANT }?.id
+
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     Box(modifier) {
         LazyColumn(
@@ -155,17 +195,127 @@ public fun MessageList(
                                 } else {
                                     SentMessageState.SETTLED
                                 }
-                            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                                UserBubble(text = message.displayText, state = sentState)
+                            val activeOccurrence =
+                                activeFindMatch?.takeIf { it.messageId == message.id }?.occurrenceInMessage
+                            var menuOpen by remember(message.id) { mutableStateOf(false) }
+                            val anchor = rememberSkeinMenuAnchor()
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .skeinMenuAnchor(anchor),
+                            ) {
+                                UserBubble(
+                                    text = message.displayText,
+                                    state = sentState,
+                                    highlightQuery = findQuery,
+                                    activeMatchOccurrence = activeOccurrence,
+                                    modifier =
+                                        if (onEditAndFork != null) {
+                                            Modifier.combinedClickable(
+                                                onClick = {},
+                                                onLongClick = { menuOpen = true },
+                                                onLongClickLabel = "Message actions",
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                )
+                                if (onEditAndFork != null) {
+                                    SkeinDropdownMenu(
+                                        expanded = menuOpen,
+                                        onDismissRequest = { menuOpen = false },
+                                        anchorBounds = anchor.boundsInWindow,
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Edit & fork") },
+                                            leadingIcon = {
+                                                Icon(painterResource(SkeinIcons.Rename), contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onEditAndFork(message.id)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Copy") },
+                                            leadingIcon = {
+                                                Icon(painterResource(SkeinIcons.Copy), contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                clipboard.setText(AnnotatedString(message.displayText))
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                         Role.ASSISTANT -> {
-                            Box(modifier = Modifier.align(Alignment.CenterStart)) {
-                                AssistantBubble(
-                                    message = message,
-                                    isExcerptExpanded = { marker -> isExcerptExpanded(message.id, marker) },
-                                    onCitationTap = { citation -> onCitationTap(message.id, citation) },
-                                )
+                            val activeOccurrence =
+                                activeFindMatch?.takeIf { it.messageId == message.id }?.occurrenceInMessage
+                            var menuOpen by remember(message.id) { mutableStateOf(false) }
+                            val anchor = rememberSkeinMenuAnchor()
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space4),
+                                modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth(),
+                            ) {
+                                if (message.id == lastAssistantId && latestActivitySteps.isNotEmpty()) {
+                                    ActivitySummaryRow(
+                                        steps = latestActivitySteps,
+                                        mode = activityDisplayMode,
+                                    )
+                                }
+                                Box(Modifier.skeinMenuAnchor(anchor)) {
+                                    AssistantBubble(
+                                        message = message,
+                                        isExcerptExpanded = { marker -> isExcerptExpanded(message.id, marker) },
+                                        onCitationTap = { citation -> onCitationTap(message.id, citation) },
+                                        highlightQuery = findQuery,
+                                        activeMatchOccurrence = activeOccurrence,
+                                        vaultRepository = vaultRepository,
+                                        spaceId = spaceId,
+                                        onOpenSource = onOpenSource,
+                                        modifier =
+                                            if (onBranchFromMessage != null) {
+                                                Modifier.combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = { menuOpen = true },
+                                                    onLongClickLabel = "Message actions",
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                    )
+                                    if (onBranchFromMessage != null) {
+                                        SkeinDropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false },
+                                            anchorBounds = anchor.boundsInWindow,
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Branch from here") },
+                                                leadingIcon = {
+                                                    Icon(painterResource(SkeinIcons.NewChat), contentDescription = null)
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onBranchFromMessage(message.id)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Copy") },
+                                                leadingIcon = {
+                                                    Icon(painterResource(SkeinIcons.Copy), contentDescription = null)
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    clipboard.setText(AnnotatedString(message.displayText))
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         Role.SYSTEM -> {
@@ -180,7 +330,7 @@ public fun MessageList(
             }
         }
         if (!position.following) {
-            Button(
+            SkeinButton(
                 onClick = {
                     position.following = true
                     scope.launch { listState.animateScrollToItem(0) }
@@ -203,14 +353,32 @@ public fun UserBubble(
     text: String,
     state: SentMessageState?,
     modifier: Modifier = Modifier,
+    highlightQuery: String = "",
+    activeMatchOccurrence: Int? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
     val containerColor =
         when (state) {
-            SentMessageState.QUEUED -> MaterialTheme.colorScheme.surfaceVariant
-            SentMessageState.PICKED_UP -> MaterialTheme.colorScheme.primaryContainer
+            SentMessageState.QUEUED -> colors.surfaceVariant
+            SentMessageState.PICKED_UP -> colors.primaryContainer
             // skein-xtov.23.2: boxed in its own colour so it stays distinct from the
             // unboxed assistant answer now that `surface` = the page (§6.3, §10.15).
             SentMessageState.SETTLED, null -> LocalSkeinColors.current.userMessageContainer
+        }
+    val rendered =
+        remember(text, highlightQuery, activeMatchOccurrence, colors) {
+            if (highlightQuery.isBlank()) {
+                AnnotatedString(text)
+            } else {
+                highlightSearchText(
+                    source = AnnotatedString(text),
+                    query = highlightQuery,
+                    highlightColor = colors.primaryContainer,
+                    activeColor = colors.primary,
+                    activeTextColor = colors.onPrimary,
+                    activeOccurrence = activeMatchOccurrence,
+                )
+            }
         }
     Surface(
         modifier = modifier.testTag(userBubbleTestTag(state)),
@@ -218,7 +386,7 @@ public fun UserBubble(
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp),
     ) {
         Text(
-            text = text,
+            text = rendered,
             style = MaterialTheme.typography.bodyMedium,
             color = LocalSkeinColors.current.onUserMessage,
             modifier = Modifier.padding(12.dp),

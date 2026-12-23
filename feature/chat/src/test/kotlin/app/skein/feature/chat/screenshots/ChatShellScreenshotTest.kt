@@ -11,11 +11,13 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import app.skein.core.designsystem.theme.SkeinTheme
 import app.skein.core.model.Document
+import app.skein.core.model.EngineState
 import app.skein.core.model.Role
 import app.skein.core.navigation.ChatContextKey
 import app.skein.core.navigation.ChatKey
 import app.skein.core.navigation.SkeinId
 import app.skein.core.navigation.contentKey
+import app.skein.feature.chat.ChatModelStatus
 import app.skein.feature.chat.entries.EntriesHost
 import app.skein.feature.chat.entries.pipelineOver
 import app.skein.feature.shell.host.SkeinShellState
@@ -83,7 +85,17 @@ class ChatShellScreenshotTest(
     private fun show() {
         val pipeline = pipelineOver(vault, scriptedEngine())
         composeRule.setContent {
-            SkeinTheme { EntriesHost(vault, pipeline, size = null, onShell = { shell = it }, clock = { NOW }) }
+            SkeinTheme {
+                EntriesHost(
+                    vault,
+                    pipeline,
+                    size = null,
+                    onShell = { shell = it },
+                    clock = { NOW },
+                    // What a person sees day to day: a model is loaded and named in the composer.
+                    modelStatus = ChatModelStatus.Observed(EngineState.READY, "Qwen2.5-3B-Instruct"),
+                )
+            }
         }
         composeRule.waitForIdle()
     }

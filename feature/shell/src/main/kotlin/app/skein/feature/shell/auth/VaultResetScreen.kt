@@ -26,9 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.skein.core.designsystem.components.SkeinButton
+import app.skein.core.designsystem.components.SkeinOutlinedButton
 import app.skein.core.vault.lifecycle.VaultReset
 import app.skein.feature.shell.input.SecureTextField
 import app.skein.feature.shell.testing.ShellTestTags
@@ -117,13 +117,13 @@ private fun TypeConfirmationStep(
     Row(horizontalArrangement = Arrangement.spacedBy(SPACING)) {
         // Cancel composed first and never focus-requested: the non-destructive
         // control is the natural first stop, not the (still-disabled) continue button.
-        OutlinedButton(
+        SkeinOutlinedButton(
             onClick = onDismiss,
             modifier = Modifier.testTag(ShellTestTags.VAULT_RESET_CANCEL_BUTTON),
         ) {
             Text("Cancel")
         }
-        Button(
+        SkeinButton(
             onClick = state::continueToFinalConfirm,
             enabled = state.canContinue,
             modifier = Modifier.testTag(ShellTestTags.VAULT_RESET_CONTINUE_BUTTON),
@@ -160,7 +160,7 @@ private fun FinalConfirmStep(
         // Cancel composed first, never focus-requested — same discipline as
         // the first step. Backing out here also clears the typed text, so a
         // re-entry starts the confirmation over from scratch.
-        OutlinedButton(
+        SkeinOutlinedButton(
             onClick = {
                 state.cancel()
                 onDismiss()
@@ -169,7 +169,7 @@ private fun FinalConfirmStep(
         ) {
             Text("Cancel")
         }
-        Button(
+        SkeinButton(
             onClick = state::confirmReset,
             enabled = !state.resetting,
             modifier = Modifier.testTag(ShellTestTags.VAULT_RESET_FINAL_BUTTON),

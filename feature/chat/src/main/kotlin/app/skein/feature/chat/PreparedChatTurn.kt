@@ -42,6 +42,7 @@ public class TurnPromptContext internal constructor(
     internal val assembled: AssembledPrompt,
     internal val modelId: ModelId?,
     internal val generationSkipped: Boolean = false,
+    internal val activitySteps: List<TurnActivityStep> = emptyList(),
 )
 
 /** The published answer, frozen before Stop/lock can admit any later tokens. */
@@ -64,6 +65,7 @@ internal class TurnAnswerSnapshot(
             generationSkipped = context.generationSkipped,
             persona = context.turn.persona,
             modelId = context.modelId,
+            activitySteps = context.activitySteps,
         )
 }
 

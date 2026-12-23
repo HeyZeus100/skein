@@ -91,4 +91,65 @@ class ChatHistoryGroupingTest {
 
         assertEquals(listOf("Today"), groups.map { it.label })
     }
+
+    @Test
+    fun `pinned sits first and archived sits last collapsed by default`() {
+        val items =
+            listOf(
+                item("active-old", daysAgo = 5),
+                item("pinned-1", daysAgo = 2).copy(isPinned = true),
+                item("archived-1", daysAgo = 0).copy(isArchived = true),
+                item("archived-and-pinned", daysAgo = 1).copy(isPinned = true, isArchived = true),
+            )
+
+        val groups = groupChatHistory(items, NOW, ZONE, Locale.US)
+
+        assertEquals(listOf("Pinned", "Previous 7 days", "Archived"), groups.map { it.label })
+        assertEquals(listOf("pinned-1"), groups[0].items.map { it.id })
+        assertEquals(false, groups[0].defaultCollapsed)
+        assertEquals(listOf("active-old"), groups[1].items.map { it.id })
+        assertEquals(listOf("archived-1", "archived-and-pinned"), groups[2].items.map { it.id })
+        assertEquals(true, groups[2].collapsible)
+        assertEquals(true, groups[2].defaultCollapsed)
+    }
+
+    @Test
+    fun `groupBySpace buckets active threads by Space ordered by most recent activity`() {
+        val items =
+            listOf(
+                item("p1", daysAgo = 3).copy(spaceId = "s1", spaceName = "Personal", isPinned = true),
+                item("w1", daysAgo = 0).copy(spaceId = "s2", spaceName = "BuildOS-Wiki"),
+                item("per1", daysAgo = 2).copy(spaceId = "s1", spaceName = "Personal"),
+                item("w2", daysAgo = 5).copy(spaceId = "s2", spaceName = "BuildOS-Wiki"),
+                item("arch1", daysAgo = 1).copy(spaceId = "s1", spaceName = "Personal", isArchived = true),
+            )
+
+        val groups = groupChatHistory(items, NOW, ZONE, Locale.US, groupBySpace = true)
+
+        assertEquals(listOf("Pinned", "BuildOS-Wiki", "Personal", "Archived"), groups.map { it.label })
+        assertEquals(listOf("w1", "w2"), groups[1].items.map { it.id })
+        assertEquals(true, groups[1].collapsible)
+        assertEquals(ChatHistoryGroupKind.SPACE, groups[1].kind)
+        assertEquals(listOf("per1"), groups[2].items.map { it.id })
+        assertEquals(listOf("arch1"), groups[3].items.map { it.id })
+    }
+
+    @Test
+    fun `snoozed sits between active and archived and starts collapsed`() {
+        val items =
+            listOf(
+                item("pin1", daysAgo = 1).copy(isPinned = true),
+                item("act1", daysAgo = 0),
+                item("snz1", daysAgo = 0).copy(isSnoozed = true),
+                item("arch1", daysAgo = 2).copy(isArchived = true),
+            )
+
+        val groups = groupChatHistory(items, NOW, ZONE, Locale.US)
+
+        assertEquals(listOf("Pinned", "Today", "Snoozed", "Archived"), groups.map { it.label })
+        assertEquals(ChatHistoryGroupKind.SNOOZED, groups[2].kind)
+        assertEquals(true, groups[2].collapsible)
+        assertEquals(true, groups[2].defaultCollapsed)
+        assertEquals(listOf("snz1"), groups[2].items.map { it.id })
+    }
 }

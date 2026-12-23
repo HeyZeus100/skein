@@ -34,6 +34,64 @@ object SkeinColors {
             codeInlineContainer = light.surfaceContainerHigh,
         )
 
+    private val presetDarkSchemes: Map<SkeinColorPreset, ColorScheme> =
+        SkeinColorPreset.entries.associateWith { preset ->
+            if (preset == SkeinColorPreset.ZINC) dark else colorScheme(SkeinColorPresets.palette(true, preset))
+        }
+
+    private val presetLightSchemes: Map<SkeinColorPreset, ColorScheme> =
+        SkeinColorPreset.entries.associateWith { preset ->
+            if (preset == SkeinColorPreset.ZINC) light else colorScheme(SkeinColorPresets.palette(false, preset))
+        }
+
+    private val presetDarkExtended: Map<SkeinColorPreset, SkeinExtendedColors> =
+        SkeinColorPreset.entries.associateWith { preset ->
+            if (preset == SkeinColorPreset.ZINC) {
+                darkExtended
+            } else {
+                val scheme = presetDarkSchemes.getValue(preset)
+                extendedColors(
+                    SkeinColorPresets.palette(true, preset),
+                    scheme,
+                    codeBlockContainer = scheme.surfaceContainerLowest,
+                    codeInlineContainer = scheme.surfaceContainerHighest,
+                )
+            }
+        }
+
+    private val presetLightExtended: Map<SkeinColorPreset, SkeinExtendedColors> =
+        SkeinColorPreset.entries.associateWith { preset ->
+            if (preset == SkeinColorPreset.ZINC) {
+                lightExtended
+            } else {
+                val scheme = presetLightSchemes.getValue(preset)
+                extendedColors(
+                    SkeinColorPresets.palette(false, preset),
+                    scheme,
+                    codeBlockContainer = scheme.surfaceContainer,
+                    codeInlineContainer = scheme.surfaceContainerHigh,
+                )
+            }
+        }
+
+    /** Resolved Material [ColorScheme] for [dark] and [preset]. */
+    fun colorScheme(
+        dark: Boolean,
+        preset: SkeinColorPreset = SkeinColorPreset.ZINC,
+    ): ColorScheme = (if (dark) presetDarkSchemes else presetLightSchemes).getValue(preset)
+
+    /** Resolved [SkeinExtendedColors] for [dark] and [preset]. */
+    fun extendedColors(
+        dark: Boolean,
+        preset: SkeinColorPreset = SkeinColorPreset.ZINC,
+    ): SkeinExtendedColors = (if (dark) presetDarkExtended else presetLightExtended).getValue(preset)
+
+    /** Accent swatch for [preset] in Settings › Appearance. */
+    fun presetSwatch(
+        dark: Boolean,
+        preset: SkeinColorPreset,
+    ): Color = SkeinColorPresets.swatchColor(dark, preset)
+
     // The v1 names, kept one wave so callers still compile (§13.2).
 
     @Deprecated(MOVED, ReplaceWith("SkeinColors.dark.background"))

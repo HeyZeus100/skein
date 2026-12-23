@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,6 +24,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -33,11 +39,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.components.SkeinAction
+import app.skein.core.designsystem.components.SkeinButton
 import app.skein.core.designsystem.components.SkeinNotice
 import app.skein.core.model.DocId
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.ImportService
 import app.skein.core.model.NewDocument
+import app.skein.core.model.PersonaId
 import app.skein.core.model.VaultRepository
 import app.skein.feature.chat.drafts.DraftComposerState
 import app.skein.feature.chat.drafts.DraftLoadState
@@ -92,6 +100,17 @@ public fun ChatScreen(
     composerState: DraftComposerState? = null,
     tabletopHinge: DpRect? = null,
     modelStatus: ChatModelStatus = ChatModelStatus.Unavailable,
+    selectedModelName: String? = null,
+    availableModels: List<ChatModelChoice> = emptyList(),
+    onSelectModel: ((String) -> Unit)? = null,
+    onManageModels: (() -> Unit)? = null,
+    findOpen: Boolean = false,
+    onFindOpenChange: ((Boolean) -> Unit)? = null,
+    threadSuggest: (suspend (String) -> List<ThreadRefSuggestion>)? = null,
+    insertedText: Pair<Int, String>? = null,
+    onEditAndFork: ((messageId: String) -> Unit)? = null,
+    onBranchFromMessage: ((messageId: String) -> Unit)? = null,
+    spaceId: PersonaId? = null,
     presentation: ChatViewModel? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -121,12 +140,38 @@ public fun ChatScreen(
     val density = LocalDensity.current
     var paneHeight by remember { mutableIntStateOf(0) }
     var paneBounds by remember { mutableStateOf(Rect.Zero) }
+    var localFindOpen by remember(docId) { mutableStateOf(false) }
+    val isFindOpen = if (onFindOpenChange != null) findOpen else localFindOpen
+    val setFindOpen: (Boolean) -> Unit = { open ->
+        if (onFindOpenChange != null) onFindOpenChange(open) else localFindOpen = open
+    }
+    var findQuery by remember(docId) { mutableStateOf("") }
+    val findMatches =
+        remember(viewModel.messages, findQuery, isFindOpen) {
+            if (isFindOpen) findChatMatches(viewModel.messages, findQuery) else emptyList()
+        }
+    var activeFindIndex by remember(docId) { mutableIntStateOf(0) }
+    LaunchedEffect(findQuery, findMatches.size, isFindOpen) {
+        activeFindIndex = if (findMatches.isEmpty()) 0 else findMatches.lastIndex
+    }
+    val activeFindMatch = findMatches.getOrNull(activeFindIndex)
     Column(
         modifier =
             modifier
                 .fillMaxSize()
                 .testTag(CHAT_SCREEN_TEST_TAG)
-                .onSizeChanged { paneHeight = it.height }
+                .onPreviewKeyEvent { event ->
+                    val findShortcut =
+                        event.type == KeyEventType.KeyDown &&
+                            event.key == Key.F &&
+                            (event.isCtrlPressed || event.isMetaPressed)
+                    if (findShortcut) {
+                        setFindOpen(true)
+                        true
+                    } else {
+                        false
+                    }
+                }.onSizeChanged { paneHeight = it.height }
                 .onGloballyPositioned { paneBounds = it.boundsInWindow() },
     ) {
         val maxHeight = with(density) { paneHeight.toDp() }
@@ -137,7 +182,29 @@ public fun ChatScreen(
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.onSizeChanged { headerHeight = it.height }) {
                 topBar()
-                ChatModelIndicator(modelStatus, ownedTurn = modelTurn)
+                if (isFindOpen) {
+                    ChatFindBar(
+                        query = findQuery,
+                        onQueryChange = { findQuery = it },
+                        matchCount = findMatches.size,
+                        activeIndex = activeFindIndex,
+                        onPrevious = {
+                            if (findMatches.isNotEmpty()) {
+                                activeFindIndex =
+                                    if (activeFindIndex <= 0) findMatches.lastIndex else activeFindIndex - 1
+                            }
+                        },
+                        onNext = {
+                            if (findMatches.isNotEmpty()) {
+                                activeFindIndex = (activeFindIndex + 1) % findMatches.size
+                            }
+                        },
+                        onClose = {
+                            findQuery = ""
+                            setFindOpen(false)
+                        },
+                    )
+                }
                 if (viewModel.banner != ChatBanner.NONE) {
                     ChatErrorBanner(viewModel.banner, viewModel.canRetry, viewModel::retry)
                 }
@@ -149,6 +216,14 @@ public fun ChatScreen(
                 streamingCitations = viewModel.streamingCitations,
                 isExcerptExpanded = viewModel::isExcerptExpanded,
                 onCitationTap = viewModel::onCitationTap,
+                findQuery = if (isFindOpen) findQuery else "",
+                activeFindMatch = activeFindMatch,
+                latestActivitySteps = viewModel.latestActivitySteps,
+                onEditAndFork = onEditAndFork,
+                onBranchFromMessage = onBranchFromMessage,
+                vaultRepository = vaultRepository,
+                spaceId = spaceId,
+                onOpenSource = onOpenSource,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
@@ -158,7 +233,6 @@ public fun ChatScreen(
                 hinge = tabletopHinge,
             ) {
                 Column(Modifier.onSizeChanged { contextHeight = it.height }) {
-                    contextChip()
                     DraftLoadNotice(composerState)
                 }
                 ChatBottomBar(
@@ -177,7 +251,26 @@ public fun ChatScreen(
                     onAttach = viewModel::attach,
                     onCreateWikilink = onCreateWikilink,
                     onSlashCommand = onSlashCommand,
+                    onQueueFollowUp = viewModel::queueFollowUp,
+                    queuedFollowUps = viewModel.queuedFollowUps,
+                    onCancelQueuedFollowUp = viewModel::cancelQueuedFollowUp,
+                    onSendQueuedFollowUp = viewModel::sendQueuedFollowUpNow,
+                    threadSuggest = threadSuggest,
+                    insertedText = insertedText,
                     modifier = Modifier.fillMaxWidth(),
+                    controls = {
+                        contextChip()
+                        ChatModelIndicator(
+                            modelStatus,
+                            Modifier.weight(1f, fill = false),
+                            ownedTurn = modelTurn,
+                            compact = true,
+                            selectedModelName = selectedModelName,
+                            availableModels = availableModels,
+                            onSelectModel = onSelectModel,
+                            onManageModels = onManageModels,
+                        )
+                    },
                 )
             }
         }
@@ -210,7 +303,7 @@ internal fun ChatErrorBanner(
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             if (canRetry) {
-                Button(
+                SkeinButton(
                     onClick = onRetry,
                     modifier = Modifier.align(Alignment.End).testTag(RETRY_BUTTON_TEST_TAG),
                 ) { Text("Try again") }

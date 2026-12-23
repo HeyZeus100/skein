@@ -11,6 +11,7 @@
 package app.skein.feature.chat
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +21,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.Placeholder
@@ -29,9 +35,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.core.designsystem.theme.rememberSkeinMarkdownStyle
 import app.skein.core.markdown.MarkdownAst
 import app.skein.core.markdown.render.MarkdownRenderer
+import app.skein.core.model.DocId
+import app.skein.core.model.DocumentKind
+import app.skein.core.model.PersonaId
+import app.skein.core.model.VaultRepository
+import kotlinx.coroutines.launch
 
 /** Test tag for [MarkdownWithCitations]' rendered text (per message/bubble id, see `MessageList`). */
 public fun assistantTextTestTag(messageId: String): String = "app.skein.feature.chat.AssistantBubble.$messageId"
@@ -87,9 +99,12 @@ public fun MarkdownWithCitations(
     onCitationTap: (ChatCitation) -> Unit,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
+    highlightQuery: String = "",
+    activeMatchOccurrence: Int? = null,
 ) {
     val segments = remember(text) { splitOnCitationMarkers(text) }
     val markdownStyle = rememberSkeinMarkdownStyle()
+    val colors = MaterialTheme.colorScheme
 
     val inlineContent =
         remember(segments, citations) {
@@ -116,25 +131,38 @@ public fun MarkdownWithCitations(
         }
 
     val annotated =
-        remember(segments, citations, markdownStyle) {
-            buildAnnotatedString {
-                segments.forEachIndexed { index, segment ->
-                    when (segment) {
-                        is TextOrMarker.Text ->
-                            append(
-                                MarkdownRenderer.toAnnotatedString(
-                                    MarkdownAst.parse(segment.text),
-                                    markdownStyle,
-                                ),
-                            )
-                        is TextOrMarker.Marker ->
-                            if (segment.n in citations) {
-                                appendInlineContent(inlineContentId(index), "[${segment.n}]")
-                            } else {
-                                append("[${segment.n}]")
-                            }
+        remember(segments, citations, markdownStyle, highlightQuery, activeMatchOccurrence, colors) {
+            val rendered =
+                buildAnnotatedString {
+                    segments.forEachIndexed { index, segment ->
+                        when (segment) {
+                            is TextOrMarker.Text ->
+                                append(
+                                    MarkdownRenderer.toAnnotatedString(
+                                        MarkdownAst.parse(segment.text),
+                                        markdownStyle,
+                                    ),
+                                )
+                            is TextOrMarker.Marker ->
+                                if (segment.n in citations) {
+                                    appendInlineContent(inlineContentId(index), "[${segment.n}]")
+                                } else {
+                                    append("[${segment.n}]")
+                                }
+                        }
                     }
                 }
+            if (highlightQuery.isBlank()) {
+                rendered
+            } else {
+                highlightSearchText(
+                    source = rendered,
+                    query = highlightQuery,
+                    highlightColor = colors.primaryContainer,
+                    activeColor = colors.primary,
+                    activeTextColor = colors.onPrimary,
+                    activeOccurrence = activeMatchOccurrence,
+                )
             }
         }
 
@@ -188,20 +216,59 @@ public fun AssistantBubble(
     isExcerptExpanded: (Int) -> Boolean,
     onCitationTap: (ChatCitation) -> Unit,
     modifier: Modifier = Modifier,
+    highlightQuery: String = "",
+    activeMatchOccurrence: Int? = null,
+    vaultRepository: VaultRepository? = null,
+    spaceId: PersonaId? = null,
+    onOpenSource: ((DocId) -> Unit)? = null,
 ) {
+    val richBlocks = remember(message.displayText) { splitRichBlocks(message.displayText) }
+    val hasRichBlocks =
+        richBlocks.size > 1 || richBlocks.any { it !is RichBlock.Markdown }
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(8.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            MarkdownWithCitations(
-                messageId = message.id,
-                text = message.displayText,
-                citations = message.citations,
-                isExcerptExpanded = isExcerptExpanded,
-                onCitationTap = onCitationTap,
-            )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+            modifier = Modifier.padding(12.dp),
+        ) {
+            if (!hasRichBlocks) {
+                MarkdownWithCitations(
+                    messageId = message.id,
+                    text = (richBlocks.firstOrNull() as? RichBlock.Markdown)?.text ?: message.displayText,
+                    citations = message.citations,
+                    isExcerptExpanded = isExcerptExpanded,
+                    onCitationTap = onCitationTap,
+                    highlightQuery = highlightQuery,
+                    activeMatchOccurrence = activeMatchOccurrence,
+                )
+            } else {
+                richBlocks.forEachIndexed { index, block ->
+                    when (block) {
+                        is RichBlock.Markdown ->
+                            MarkdownWithCitations(
+                                messageId = if (index == 0) message.id else "${message.id}.$index",
+                                text = block.text,
+                                citations = message.citations,
+                                isExcerptExpanded = isExcerptExpanded,
+                                onCitationTap = onCitationTap,
+                                highlightQuery = highlightQuery,
+                                activeMatchOccurrence = activeMatchOccurrence,
+                            )
+                        is RichBlock.Mermaid -> MermaidCard(block)
+                        is RichBlock.Math -> MathBlockCard(block)
+                        is RichBlock.NoteEdit ->
+                            VaultNoteEditProposalBlock(
+                                proposal = block.proposal,
+                                vaultRepository = vaultRepository,
+                                spaceId = spaceId,
+                                onOpenSource = onOpenSource,
+                            )
+                    }
+                }
+            }
             if (message.interrupted) {
                 Text(
                     text = "Stopped",
@@ -212,6 +279,47 @@ public fun AssistantBubble(
             }
         }
     }
+}
+
+@Composable
+private fun VaultNoteEditProposalBlock(
+    proposal: ProposedNoteEdit,
+    vaultRepository: VaultRepository?,
+    spaceId: PersonaId?,
+    onOpenSource: ((DocId) -> Unit)?,
+) {
+    val scope = rememberCoroutineScope()
+    var originalBody by remember(proposal.noteTitle, vaultRepository) { mutableStateOf<String?>(null) }
+    var decision by remember(proposal) { mutableStateOf(NoteEditDecision.PENDING) }
+    var writtenDocId by remember(proposal) { mutableStateOf<DocId?>(null) }
+    LaunchedEffect(proposal.noteTitle, vaultRepository) {
+        val existing = vaultRepository?.findByTitle(proposal.noteTitle)
+        originalBody = existing?.takeIf { it.kind == DocumentKind.NOTE }?.bodyMd
+    }
+    NoteEditDiffCard(
+        proposal = proposal,
+        originalBody = originalBody,
+        decision = decision,
+        onApprove = {
+            val repo = vaultRepository
+            if (repo == null) {
+                decision = NoteEditDecision.FAILED
+            } else {
+                scope.launch {
+                    runCatching { applyProposedNoteEdit(repo, spaceId, proposal) }
+                        .onSuccess { doc ->
+                            writtenDocId = doc.id
+                            decision = NoteEditDecision.APPROVED
+                        }.onFailure {
+                            decision = NoteEditDecision.FAILED
+                        }
+                }
+            }
+        },
+        onReject = { decision = NoteEditDecision.REJECTED },
+        onOpenNote = onOpenSource,
+        writtenDocId = writtenDocId,
+    )
 }
 
 /**
@@ -248,18 +356,13 @@ public fun StreamingAssistantBubble(
 /** Spec §8.4's placeholder for [ChatTurnState.Queued]/[ChatTurnState.Thinking] — a later bead (skein-cmoe) swaps this for the thinking-orbs animation. */
 @Composable
 public fun ThinkingPlaceholder(modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.testTag(THINKING_PLACEHOLDER_TEST_TAG),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            text = "Working…",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(12.dp),
-        )
-    }
+    // One quiet line on the page, like the rest of the assistant's side: no box.
+    Text(
+        text = "Working…",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.testTag(THINKING_PLACEHOLDER_TEST_TAG).padding(vertical = 4.dp),
+    )
 }
 
 public const val STREAMING_MESSAGE_ID: String = "streaming"

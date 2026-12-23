@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -79,8 +78,7 @@ fun SkeinEmptyState(
             }
             if (primaryAction != null) {
                 Box(Modifier.padding(top = SkeinSpacing.space16)) {
-                    // TODO(skein-xtov.23.7 DS7): DS7's button defaults; §10.5's shape and no hover shadow meanwhile.
-                    Button(onClick = primaryAction.onClick, shape = MaterialTheme.shapes.medium, elevation = null) {
+                    SkeinButton(onClick = primaryAction.onClick) {
                         Text(primaryAction.label, style = MaterialTheme.typography.labelLarge)
                     }
                 }

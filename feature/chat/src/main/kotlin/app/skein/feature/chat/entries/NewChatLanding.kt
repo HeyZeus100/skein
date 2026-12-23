@@ -4,21 +4,28 @@
 // creates it and hands the message to the new chat's screen (§11.4).
 package app.skein.feature.chat.entries
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,27 +35,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import app.skein.core.designsystem.components.SkeinListRow
-import app.skein.core.designsystem.components.SkeinSectionHeader
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import app.skein.core.designsystem.icons.SkeinIcons
 import app.skein.core.designsystem.theme.SkeinSize
 import app.skein.core.designsystem.theme.SkeinSpacing
 import app.skein.core.model.ChatDraftKey
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.NewDocument
-import app.skein.core.model.TimelineFilter
 import app.skein.core.navigation.ChatHomeKey
-import app.skein.core.navigation.Destination
 import app.skein.core.navigation.NewChatKey
 import app.skein.core.navigation.ObjectKind
 import app.skein.core.navigation.SkeinId
@@ -61,13 +69,10 @@ import app.skein.feature.chat.HingeSafeChatControls
 import app.skein.feature.chat.drafts.rememberDraftComposerState
 import app.skein.feature.chat.importAttachment
 import app.skein.feature.editor.autocomplete.Suggestion
-import app.skein.feature.editor.entries.newNote
 import app.skein.feature.shell.host.EntryTopBar
 import app.skein.feature.shell.host.LocalSkeinWindowLayout
 import app.skein.feature.shell.host.SkeinShellState
 import app.skein.feature.shell.host.entryBottomObstruction
-import app.skein.feature.shell.host.open
-import app.skein.feature.shell.layout.SkeinNavContainer
 import app.skein.feature.shell.layout.SkeinPosture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -94,20 +99,12 @@ internal fun NewChatLanding(
     deps: ChatEntryDeps,
 ) {
     val layout = LocalSkeinWindowLayout.current
-    val recentCount =
-        when {
-            layout.nav == SkeinNavContainer.DRAWER -> RECENT_COMPACT
-            layout.maxPanes > 1 -> RECENT_EXPANDED
-            else -> RECENT_DEFAULT
-        }
     val repository = deps.repository
-    val recent by remember(repository, recentCount) {
-        repository.observeTimeline(TimelineFilter(kinds = RECENT_KINDS), limit = recentCount)
-    }.collectAsState(emptyList())
     val scope = rememberCoroutineScope()
     val spaceId = (shell.nav.space?.value ?: deps.defaultSpaceId)?.takeIf { SkeinId.parse(it) != null }
     // The root has one stable, encrypted draft per Space, including process restoration.
-    val draftKey = spaceId?.let { ChatDraftKey.New(it, (key as? NewChatKey)?.draftId?.value ?: shell.rootDraftId) }
+    val handoffId = (key as? NewChatKey)?.draftId?.value ?: shell.rootDraftId
+    val draftKey = spaceId?.let { ChatDraftKey.New(it, handoffId) }
     val composer =
         if (deps.drafts != null &&
             draftKey != null
@@ -116,14 +113,21 @@ internal fun NewChatLanding(
         } else {
             null
         }
+    var insertSeq by remember(handoffId) { mutableIntStateOf(0) }
+    var insertedText by remember(handoffId) { mutableStateOf<Pair<Int, String>?>(null) }
+    val draftSignal by deps.handoff.draftSignal.collectAsState()
+    LaunchedEffect(handoffId, draftSignal) {
+        deps.handoff.takeDraft(handoffId)?.let { prefill ->
+            insertSeq++
+            insertedText = insertSeq to prefill
+        }
+    }
     var sending by remember(draftKey) { mutableStateOf(false) }
     var sendFailed by remember(draftKey) { mutableStateOf(false) }
     val knowledgeEnabled = draftKey?.let { shell.newChatKnowledgeEnabled(it.spaceId, it.draftId) } ?: true
-
     val density = LocalDensity.current
     var paneHeight by remember { mutableIntStateOf(0) }
     var headerHeight by remember { mutableIntStateOf(0) }
-    var knowledgeToggleHeight by remember { mutableIntStateOf(0) }
     var paneBounds by remember { mutableStateOf(Rect.Zero) }
     Column(
         Modifier
@@ -135,13 +139,13 @@ internal fun NewChatLanding(
         val maxHeight = with(density) { paneHeight.toDp() }
         val composerMaxHeight =
             maxHeight * 0.6f - entryBottomObstruction() -
-                with(density) { (headerHeight + knowledgeToggleHeight).toDp() }
+                with(density) { headerHeight.toDp() }
         Column(Modifier.fillMaxSize()) {
             // As the placeholder beside Conversations it follows the Chat root's rule: no navigation icon.
             Column(Modifier.onSizeChanged { headerHeight = it.height }) {
                 shell.EntryTopBar(key ?: ChatHomeKey, "New chat")
-                ChatModelIndicator(deps.modelStatus)
             }
+            // T3 Code's start: an empty page and the composer. Recent chats live in the sidebar.
             Column(
                 modifier =
                     Modifier
@@ -150,47 +154,20 @@ internal fun NewChatLanding(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = SkeinSpacing.space16),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Column(
                     Modifier.widthIn(max = SkeinSize.readingMax).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         "What are you working on?",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.padding(top = SkeinSpacing.space24).semantics { heading() },
-                    )
-                    Text(
-                        "Ask Skein, search your knowledge, or continue something recent.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { heading() },
                     )
                     if (!deps.hasModel) NoModelNotice(shell)
-                    SkeinListRow(
-                        title = "New note",
-                        leadingIcon = SkeinIcons.NewNote,
-                        onClick = { shell.newNote() },
-                    )
-                    SkeinListRow(
-                        title = "Search knowledge",
-                        leadingIcon = SkeinIcons.Search,
-                        onClick = { shell.navigate { switchTo(it, Destination.KNOWLEDGE) } },
-                    )
-                    if (recent.isNotEmpty()) {
-                        SkeinSectionHeader("Recent")
-                        val now = deps.knowledge.clock()
-                        val zone = deps.knowledge.zone
-                        val locale = LocalLocale.current.platformLocale
-                        recent.forEach { document ->
-                            val isChat = document.kind == DocumentKind.CHAT
-                            SkeinListRow(
-                                title = document.title.ifBlank { if (isChat) UNTITLED_CHAT else "Untitled" },
-                                leadingIcon = if (isChat) SkeinIcons.Chat else SkeinIcons.Note,
-                                trailingMeta = chatTimeLabel(document.updatedAt, now, zone, locale),
-                                onClick = { shell.open(document) },
-                            )
-                        }
-                    }
                 }
             }
             val pipeline = deps.sendPipeline
@@ -201,14 +178,6 @@ internal fun NewChatLanding(
                     hinge = (layout.posture as? SkeinPosture.Tabletop)?.hinge,
                 ) {
                     DraftLoadNotice(composer)
-                    NewChatKnowledgeToggle(
-                        checked = knowledgeEnabled,
-                        enabled = !sending && draftKey != null,
-                        onCheckedChange = { enabled ->
-                            draftKey?.let { shell.setNewChatKnowledgeEnabled(it.spaceId, it.draftId, enabled) }
-                        },
-                        modifier = Modifier.onSizeChanged { knowledgeToggleHeight = it.height },
-                    )
                     if (sendFailed) {
                         Text("Couldn't send this message. Try again.", Modifier.padding(SkeinSpacing.space16))
                     }
@@ -276,12 +245,33 @@ internal fun NewChatLanding(
                             }
                         },
                         onCancel = {},
+                        onSlashCommand = { shell.openSearch("/") },
                         wikilinkSuggest = { query -> repository.searchTitles(query).map { Suggestion(it.title) } },
                         onAttach = { name, mime, input ->
                             val personaId = shell.nav.space?.value
                             deps.importService?.let { importAttachment(it, name, mime, input, personaId) }
                         },
+                        insertedText = insertedText,
                         modifier = Modifier.fillMaxWidth(),
+                        controls = {
+                            NewChatKnowledgeToggle(
+                                checked = knowledgeEnabled,
+                                enabled = !sending && draftKey != null,
+                                onCheckedChange = { enabled ->
+                                    draftKey?.let { shell.setNewChatKnowledgeEnabled(it.spaceId, it.draftId, enabled) }
+                                },
+                            )
+                            val selectedDefault = deps.availableModels.firstOrNull { it.isSelected }
+                            ChatModelIndicator(
+                                deps.modelStatus,
+                                Modifier.weight(1f, fill = false),
+                                compact = true,
+                                selectedModelName = selectedDefault?.displayName,
+                                availableModels = deps.availableModels,
+                                onSelectModel = deps.onSelectDefaultModel,
+                                onManageModels = deps.onManageModels,
+                            )
+                        },
                     )
                 }
             }
@@ -291,6 +281,7 @@ internal fun NewChatLanding(
 
 internal const val NEW_CHAT_KNOWLEDGE_TEST_TAG = "new_chat_knowledge_toggle"
 
+/** The same chip a conversation shows, here as a switch: it sits inside the composer card. */
 @Composable
 private fun NewChatKnowledgeToggle(
     checked: Boolean,
@@ -298,28 +289,46 @@ private fun NewChatKnowledgeToggle(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    val label = if (checked) "Knowledge on" else "Knowledge off"
+    // The touch target is the full 48 dp; the visible chip inside matches the conversation's chip.
+    Box(
         modifier =
             modifier
-                .fillMaxWidth()
+                .padding(end = SkeinSpacing.space4)
                 .heightIn(min = SkeinSize.touchTarget)
                 .testTag(NEW_CHAT_KNOWLEDGE_TEST_TAG)
                 .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
-                .padding(horizontal = SkeinSpacing.space16, vertical = SkeinSpacing.space4),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+                .semantics {
+                    stateDescription =
+                        if (checked) "Search your notes and files" else "Use the model's general knowledge"
+                },
+        contentAlignment = Alignment.Center,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("Search Knowledge", style = MaterialTheme.typography.labelLarge)
-            Text(
-                if (checked) "Search your notes and files" else "Use the model's general knowledge",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+            modifier =
+                Modifier
+                    .height(CHIP_HEIGHT)
+                    .clip(shape)
+                    .background(if (checked) colors.surfaceContainerHigh else Color.Transparent)
+                    .border(SkeinSize.hairline, colors.outlineVariant, shape)
+                    .padding(horizontal = SkeinSpacing.space8),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SkeinSpacing.space8),
+        ) {
+            Icon(
+                painter = painterResource(SkeinIcons.Context),
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(SkeinSize.iconChip),
             )
+            Text(label, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, maxLines = 1)
         }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
+
+private val CHIP_HEIGHT = 32.dp
 
 /**
  * CHAT_UX_SPEC.md §13.1's provisional title, deterministic and without a model
@@ -354,11 +363,6 @@ internal fun provisionalTitle(
     val at = Instant.ofEpochMilli(nowMillis).atZone(zone)
     return "Chat from " + at.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(locale))
 }
-
-private val RECENT_KINDS = setOf(DocumentKind.CHAT, DocumentKind.NOTE, DocumentKind.AIOUT)
-private const val RECENT_COMPACT = 3
-private const val RECENT_DEFAULT = 5
-private const val RECENT_EXPANDED = 8
 
 private val LEADING_COMMAND = Regex("""^/\S+\s*""")
 private val CODE_FENCE = Regex("(?s)```.*?(```|$)")

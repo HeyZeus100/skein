@@ -31,12 +31,19 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.min
 
+/** One follow-up prompt queued in memory while a turn is running; cleared on lock or delete. */
+public data class QueuedFollowUp(
+    val id: String,
+    val text: String,
+)
+
 /** One chat's session state; this holder and every previously returned flow are cleared at lock. */
 public class ChatTurnSnapshot(
     public val turn: ChatTurnState? = null,
     public val citations: Map<Int, ChatCitation> = emptyMap(),
     public val outcome: TurnOutcome? = null,
     public val userMessageId: String? = null,
+    public val queuedFollowUps: List<QueuedFollowUp> = emptyList(),
 )
 
 /**
@@ -70,6 +77,8 @@ public class ChatTurnController(
     private val closeListeners = mutableSetOf<() -> Unit>()
     private val records = mutableMapOf<DocId, Record>()
     private val queue = ArrayDeque<Record>()
+    private val followUps = mutableMapOf<DocId, MutableList<QueuedFollowUp>>()
+    private var nextFollowUpSeq = 0L
     private var active: Record? = null
     private var lockDeadlineNanos = 0L
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -118,6 +127,7 @@ public class ChatTurnController(
                                     ChatTurnSnapshot(
                                         ChatTurnState.Failed(InferenceException.Internal()),
                                         userMessageId = record.userId,
+                                        queuedFollowUps = queuedFor(record.chatId),
                                     )
                             }
                         }
@@ -142,6 +152,7 @@ public class ChatTurnController(
                                                     failure as? InferenceException ?: InferenceException.Internal(),
                                                 ),
                                                 userMessageId = queued.userId,
+                                                queuedFollowUps = queuedFor(queued.chatId),
                                             )
                                     }
                                     queue.clear()
@@ -187,16 +198,24 @@ public class ChatTurnController(
             }
         }
 
-    /** First send creates the chat and its Knowledge choice before admitting USER, in the draft transaction. */
+    /** First send creates the chat and its Knowledge/model choices before admitting USER, in the draft transaction. */
     public fun enqueueNew(
         key: ChatDraftKey.New,
         version: Long,
         text: String,
         title: String,
         knowledgeEnabled: Boolean = true,
+        modelId: String? = null,
     ): Deferred<DocId> =
         ownedScope.async {
             admitToQueue(null, key, version) {
+                val meta =
+                    buildMap {
+                        put(ChatKnowledge.KEY, JsonPrimitive(knowledgeEnabled))
+                        modelId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            put(ChatThreadMetadata.MODEL_ID_KEY, JsonPrimitive(it))
+                        }
+                    }
                 val chat =
                     repository.createDocument(
                         NewDocument(
@@ -204,12 +223,61 @@ public class ChatTurnController(
                             title,
                             "",
                             personaId = key.spaceId,
-                            frontmatter = JsonObject(mapOf(ChatKnowledge.KEY to JsonPrimitive(knowledgeEnabled))),
+                            frontmatter = JsonObject(meta),
                         ),
                     )
                 pipeline.admit(chat.id, text)
             }
         }
+
+    /**
+     * Queues a follow-up prompt in session memory while a turn is running in [chatId].
+     * Automatically dispatched once the active turn finishes cleanly (`Done`), and wiped on lock or delete.
+     */
+    public fun queueFollowUp(
+        chatId: DocId,
+        text: String,
+    ): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        return synchronized(monitor) {
+            if (!accepts() || chatId in deletedChats || chatId in deleteReservations) return@synchronized false
+            val list = followUps.getOrPut(chatId) { mutableListOf() }
+            if (list.size >= MAX_QUEUED_FOLLOW_UPS) return@synchronized false
+            list += QueuedFollowUp(id = "q-${++nextFollowUpSeq}", text = trimmed)
+            val current = flow(chatId).value
+            flow(chatId).value =
+                ChatTurnSnapshot(
+                    turn = current.turn,
+                    citations = current.citations,
+                    outcome = current.outcome,
+                    userMessageId = current.userMessageId,
+                    queuedFollowUps = list.toList(),
+                )
+            true
+        }
+    }
+
+    /** Removes a pending follow-up from [chatId]'s in-memory queue. */
+    public fun cancelQueuedFollowUp(
+        chatId: DocId,
+        followUpId: String,
+    ) {
+        synchronized(monitor) {
+            val list = followUps[chatId] ?: return
+            if (!list.removeAll { it.id == followUpId }) return
+            if (list.isEmpty()) followUps.remove(chatId)
+            val current = flow(chatId).value
+            flow(chatId).value =
+                ChatTurnSnapshot(
+                    turn = current.turn,
+                    citations = current.citations,
+                    outcome = current.outcome,
+                    userMessageId = current.userMessageId,
+                    queuedFollowUps = followUps[chatId].orEmpty().toList(),
+                )
+        }
+    }
 
     /** Retry a durable unanswered USER; no private retry text is retained after lock and no USER is duplicated. */
     public fun retry(
@@ -245,7 +313,11 @@ public class ChatTurnController(
                                 records[prepared.chatId] = record
                                 queue.addLast(record)
                                 flow(prepared.chatId).value =
-                                    ChatTurnSnapshot(ChatTurnState.Queued, userMessageId = prepared.user.id)
+                                    ChatTurnSnapshot(
+                                        ChatTurnState.Queued,
+                                        userMessageId = prepared.user.id,
+                                        queuedFollowUps = queuedFor(prepared.chatId),
+                                    )
                                 wake.trySend(Unit)
                             }
                         }
@@ -304,6 +376,7 @@ public class ChatTurnController(
                                     ChatTurnSnapshot(
                                         ChatTurnState.Thinking((nanoTime() - record.startedAt) / 1_000_000L),
                                         userMessageId = record.userId,
+                                        queuedFollowUps = queuedFor(record.chatId),
                                     )
                             }
                         }
@@ -343,6 +416,7 @@ public class ChatTurnController(
                                         ChatTurnState.Streaming(record.text.toString()),
                                         record.citations.toMap(),
                                         userMessageId = record.userId,
+                                        queuedFollowUps = queuedFor(record.chatId),
                                     )
                             }
                         }
@@ -359,6 +433,7 @@ public class ChatTurnController(
                                         e as? InferenceException ?: InferenceException.Internal(),
                                     ),
                                     userMessageId = record.userId,
+                                    queuedFollowUps = queuedFor(record.chatId),
                                 )
                         }
                     }
@@ -373,7 +448,11 @@ public class ChatTurnController(
                 job.cancel()
             } else {
                 flow(record.chatId).value =
-                    ChatTurnSnapshot(ChatTurnState.Thinking(0L), userMessageId = record.userId)
+                    ChatTurnSnapshot(
+                        ChatTurnState.Thinking(0L),
+                        userMessageId = record.userId,
+                        queuedFollowUps = queuedFor(record.chatId),
+                    )
             }
         }
         job.start()
@@ -404,6 +483,7 @@ public class ChatTurnController(
                             ChatTurnSnapshot(
                                 ChatTurnState.Failed(InferenceException.Internal()),
                                 userMessageId = record.userId,
+                                queuedFollowUps = queuedFor(record.chatId),
                             )
                     }
                 }
@@ -455,6 +535,7 @@ public class ChatTurnController(
                 record.prepared = null
                 record.finalizer.clear()
             }
+            followUps.remove(chatId)
             flows.remove(chatId)?.value = ChatTurnSnapshot()
             invalidateSourceCommitted(chatId)
         }
@@ -469,7 +550,13 @@ public class ChatTurnController(
                 val filtered = current.outcome?.let(pipeline::retainedOutcome)
                 if (filtered !== current.outcome) {
                     state.value =
-                        ChatTurnSnapshot(current.turn, current.citations, filtered, current.userMessageId)
+                        ChatTurnSnapshot(
+                            current.turn,
+                            current.citations,
+                            filtered,
+                            current.userMessageId,
+                            current.queuedFollowUps,
+                        )
                 }
             }
             // An active turn keeps its immutable evidence until finalization (lifecycle §3.3). Its eventual
@@ -495,6 +582,7 @@ public class ChatTurnController(
                 if (phase != Phase.OPEN) return
                 phase = Phase.LOCKING
                 lockDeadlineNanos = nanoTime() + budgetMillis.coerceAtLeast(0L) * 1_000_000L
+                followUps.clear()
                 records.values
                     .filter { !it.finished }
                     .onEach(::freeze)
@@ -550,6 +638,7 @@ public class ChatTurnController(
             flows.clear()
             records.clear()
             queue.clear()
+            followUps.clear()
             active = null
             pipeline.clearSessionState()
             closeListeners.toList().forEach { it() }
@@ -577,6 +666,7 @@ public class ChatTurnController(
                     ChatTurnSnapshot(
                         ChatTurnState.Interrupted(""),
                         userMessageId = record.userId,
+                        queuedFollowUps = queuedFor(record.chatId),
                     )
             }
         }
@@ -638,6 +728,7 @@ public class ChatTurnController(
         val persisted = record.finalizer.persist(snapshot) { synchronized(monitor) { mayPersist(record, lockFlush) } }
         if (persisted is TurnPersistResult.Refused) return
         val message = (persisted as TurnPersistResult.Committed).message
+        var nextFollowUp: QueuedFollowUp? = null
         synchronized(monitor) {
             record.finished = true
             if (phase == Phase.OPEN &&
@@ -646,6 +737,13 @@ public class ChatTurnController(
                 records[record.chatId] === record
             ) {
                 pipeline.publishOutcome(snapshot, message)
+                if (snapshot.reason != StopReason.CANCELLED) {
+                    val pending = followUps[record.chatId]
+                    if (!pending.isNullOrEmpty()) {
+                        nextFollowUp = pending.removeAt(0)
+                        if (pending.isEmpty()) followUps.remove(record.chatId)
+                    }
+                }
                 flow(record.chatId).value =
                     ChatTurnSnapshot(
                         if (snapshot.reason ==
@@ -657,12 +755,34 @@ public class ChatTurnController(
                         },
                         outcome = pipeline.retainedOutcome(snapshot.outcome(message)),
                         userMessageId = record.userId,
+                        queuedFollowUps = queuedFor(record.chatId),
                     )
             }
             // Finalized state lives in the public outcome; don't retain another private evidence copy.
             record.context = null
             record.snapshot = null
             record.segments.clear()
+        }
+        nextFollowUp?.let { queued ->
+            ownedScope.launch {
+                try {
+                    enqueue(record.chatId, queued.text, draftVersion = null).await()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    synchronized(monitor) {
+                        if (accepts() && !record.deleting) {
+                            flow(record.chatId).value =
+                                ChatTurnSnapshot(
+                                    ChatTurnState.Failed(
+                                        e as? InferenceException ?: InferenceException.Internal(),
+                                    ),
+                                    queuedFollowUps = queuedFor(record.chatId),
+                                )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -697,5 +817,11 @@ public class ChatTurnController(
         if (!accepts()) throw InferenceException.SessionLocked()
     }
 
+    private fun queuedFor(chatId: DocId): List<QueuedFollowUp> = followUps[chatId].orEmpty().toList()
+
     private fun remainingMillis(): Long = ((lockDeadlineNanos - nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+
+    private companion object {
+        private const val MAX_QUEUED_FOLLOW_UPS = 5
+    }
 }

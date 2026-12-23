@@ -75,7 +75,7 @@ class ChatComposerImeInsetTest(
         composeRule.onNodeWithTag(COMPOSER_TEST_TAG).performClick().performTextInput("a draft")
         composeRule.waitForIdle()
         dispatchInsets(ime = 0, nav = 80)
-        val composerBefore = bounds(COMPOSER_TEST_TAG)
+        val composerBefore = bounds(COMPOSER_CARD_TEST_TAG)
         val transcriptBefore = bounds(MESSAGE_LIST_TEST_TAG)
         val adjacentBefore =
             if (device ==
@@ -91,7 +91,7 @@ class ChatComposerImeInsetTest(
         assertTrue("non-vacuous: keyboard would cover the composer", composerBefore.bottom > keyboardTop)
 
         dispatchInsets(ime = keyboardHeight, nav = 80)
-        val composerAfter = bounds(COMPOSER_TEST_TAG)
+        val composerAfter = bounds(COMPOSER_CARD_TEST_TAG)
         val transcriptDp = bounds(MESSAGE_LIST_TEST_TAG).height / composeRule.activity.resources.displayMetrics.density
         println("AL11 geometry device=$device transcript_with_injected_ime_dp=$transcriptDp")
         assertTrue("composer above keyboard", composerAfter.bottom <= keyboardTop + TOLERANCE)
@@ -105,12 +105,12 @@ class ChatComposerImeInsetTest(
         dispatchInsets(ime = 0, nav = 80)
         assertTrue(
             "composer clears gesture navigation",
-            bounds(COMPOSER_TEST_TAG).bottom <= decor.height - 80 + TOLERANCE,
+            bounds(COMPOSER_CARD_TEST_TAG).bottom <= decor.height - 80 + TOLERANCE,
         )
         assertEquals(
             "closing IME restores geometry",
             composerBefore.bottom,
-            bounds(COMPOSER_TEST_TAG).bottom,
+            bounds(COMPOSER_CARD_TEST_TAG).bottom,
             TOLERANCE,
         )
     }
