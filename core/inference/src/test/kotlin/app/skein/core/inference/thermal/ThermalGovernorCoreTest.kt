@@ -392,4 +392,71 @@ class ThermalGovernorCoreTest {
         h.core.tick()
         assertThat(h.headroom.callCount).isEqualTo(3)
     }
+
+    @Test
+    fun `backward wall-clock skew while Paused breaks out and re-evaluates instead of wedging`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+        h.core.tick() // enters Paused(untilMs = t0 + 60_000)
+        val initialDeadline = (h.core.state.value as ThermalState.Paused).untilMs
+
+        // Wall clock jumps backward by 1 hour while Paused; cooled headroom must break out.
+        h.clock.advance(-3_600_000)
+        h.headroom.value = 0.10f
+        h.core.tick()
+
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        assertThat(h.core.state.value).isEqualTo(ThermalState.Nominal)
+
+        // Also verify backward skew persists recovery across deactivate()/activate() while Paused.
+        h.headroom.value = 0.95f
+        h.clock.advance(1_000)
+        h.core.tick() // re-enters Paused
+        val secondDeadline = (h.core.state.value as ThermalState.Paused).untilMs
+        assertThat(secondDeadline).isLessThan(initialDeadline)
+
+        h.core.deactivate("inference")
+        h.core.activate("inference")
+        h.clock.advance(-3_600_000)
+        h.headroom.value = 0.95f
+        h.core.tick()
+
+        val reanchored = h.core.state.value as ThermalState.Paused
+        assertThat(reanchored.untilMs).isEqualTo(h.clock.millis() + 60_000L)
+        assertThat(reanchored.untilMs).isLessThan(secondDeadline)
+    }
+
+    @Test
+    fun `Paused deadline saturates at Long_MAX_VALUE without overflowing negative`() {
+        val hugeDurationTable =
+            ThermalBackoffTable(
+                entries =
+                    listOf(
+                        ThermalBackoffTable.Entry(0.00f, ThermalAction.Nominal),
+                        ThermalBackoffTable.Entry(0.90f, ThermalAction.Paused(durationSeconds = Long.MAX_VALUE)),
+                    ),
+                hysteresisMargin = 0.05f,
+            )
+        val h = Harness(hugeDurationTable)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+
+        h.core.tick()
+
+        val paused = h.core.state.value as ThermalState.Paused
+        assertThat(paused.untilMs).isEqualTo(Long.MAX_VALUE)
+
+        val nearMaxClock = TestClock(startEpochMillis = Long.MAX_VALUE - 100L)
+        val nearMaxCore =
+            ThermalGovernorCore(
+                table = table,
+                clock = nearMaxClock,
+                headroomSource = FakeHeadroomSource().apply { value = 0.95f },
+            )
+        nearMaxCore.activate("inference")
+        nearMaxCore.tick()
+
+        assertThat((nearMaxCore.state.value as ThermalState.Paused).untilMs).isEqualTo(Long.MAX_VALUE)
+    }
 }

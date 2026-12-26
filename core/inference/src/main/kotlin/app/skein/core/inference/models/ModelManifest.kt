@@ -58,7 +58,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.longOrNull
 
 /**
  * One manifest-covered file.
@@ -585,7 +584,8 @@ private fun JsonObject.requireString(key: String): String =
 private fun JsonObject.requireLong(key: String): Long =
     (this[key] as? JsonPrimitive)
         ?.takeIf { !it.isString }
-        ?.longOrNull
+        ?.content
+        ?.toLongOrNull()
         ?: throw IllegalArgumentException("missing or non-integer '$key'")
 
 private fun JsonObject.optionalInt(key: String): Int? {
@@ -593,7 +593,8 @@ private fun JsonObject.optionalInt(key: String): Int? {
     val value =
         (element as? JsonPrimitive)
             ?.takeIf { !it.isString }
-            ?.longOrNull
+            ?.content
+            ?.toLongOrNull()
             ?: throw IllegalArgumentException("non-integer '$key'")
     if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) {
         throw IllegalArgumentException("integer out of 32-bit range for '$key'")

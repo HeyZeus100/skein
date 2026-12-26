@@ -79,6 +79,7 @@ public class ThermalGovernorCore
         // a large negative number), which would make the very first poll
         // after activate() look "too recent" and get skipped.
         private var lastPollMillis: Long? = null
+        private var pauseStartedMillis: Long? = null
         private var loggedUnsupportedOnce = false
         private var statusSubscription: AutoCloseable? = null
 
@@ -147,14 +148,16 @@ public class ThermalGovernorCore
             synchronized(transitionLock) {
                 if (!isActive) return
                 val now = clock.millis()
+                val last = lastPollMillis
+                val pausedAt = pauseStartedMillis
+                val backwardSkew = (last != null && now < last) || (pausedAt != null && now < pausedAt)
                 val cur = _state.value
-                if (cur is ThermalState.Paused && now < cur.untilMs) {
+                if (cur is ThermalState.Paused && now < cur.untilMs && !backwardSkew) {
                     // Hard floor — hold until expiry, see class KDoc.
                     return
                 }
 
-                val last = lastPollMillis
-                if (!forced && last != null && now >= last && (now - last) in 0L until MIN_POLL_INTERVAL_MILLIS) {
+                if (!forced && !backwardSkew && last != null && (now - last) in 0L until MIN_POLL_INTERVAL_MILLIS) {
                     return
                 }
                 lastPollMillis = now
@@ -166,12 +169,15 @@ public class ThermalGovernorCore
                         onUnsupportedHeadroom()
                     }
                     currentIndex = 0
+                    pauseStartedMillis = null
                     _state.value = ThermalState.Nominal
                     return
                 }
 
                 currentIndex = table.nextIndex(headroom, currentIndex)
-                _state.value = table.entries[currentIndex].action.toThermalState(now)
+                val nextState = table.entries[currentIndex].action.toThermalState(now)
+                pauseStartedMillis = if (nextState is ThermalState.Paused) now else null
+                _state.value = nextState
             }
         }
 

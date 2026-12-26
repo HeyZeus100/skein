@@ -75,6 +75,14 @@ class ValidateManifestsTest(unittest.TestCase):
         errors = self._validate_doc(doc)
         self.assertTrue(errors, "expected float context_length to be rejected")
 
+    def test_rejects_exponent_form_integers(self):
+        raw = VALID_FIXTURE.read_text().replace('"manifest_version": 2', '"manifest_version": 2e0')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exp.skein.json"
+            path.write_text(raw)
+            errors = self.mod.validate(path, self.schema, shipped=False)
+        self.assertTrue(errors, "expected exponent-form manifest_version 2e0 to be rejected")
+
     def test_main_fixture_suite_passes(self):
         self.assertEqual(self.mod.main(), 0)
 

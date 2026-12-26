@@ -507,9 +507,10 @@ public class UnlockManager
          *
          * On success, the state transitions RECOVERY_REQUIRED → UNLOCKED
          * without a second biometric prompt — the rewrap operation itself
-         * consumed the surviving factor's authentication. A fresh
-         * [AuthorizationToken] is minted from the manager's internal epoch
-         * counter (rewrap does not itself surface one via `RewrapResult`).
+         * consumed the surviving factor's authentication. The published
+         * [AuthorizationToken] adopts the epoch returned on
+         * [RewrapResult.Success] when present and always advances strictly
+         * above every previously published or revoked epoch.
          */
         public suspend fun recoverAndRewrap(
             activity: FragmentActivity,

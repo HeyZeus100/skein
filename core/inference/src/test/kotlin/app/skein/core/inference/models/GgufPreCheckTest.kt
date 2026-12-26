@@ -353,4 +353,20 @@ class GgufPreCheckTest {
 
         assertEquals(GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE, reasonOf(check(truncated)))
     }
+
+    @Test
+    fun oversized_captured_string_value_is_refused_as_KEY_TOO_LONG_even_when_prefix_ends() {
+        val bytes =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                string("general.architecture")
+                u32(8L) // TYPE_STRING
+                u64(GgufPreCheck.MAX_KEY_LENGTH + 1)
+            }
+        val prefix = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val totalSizeBytes = bytes.size.toLong() + GgufPreCheck.MAX_KEY_LENGTH + 1_024L
+
+        val result = GgufPreCheck.check(prefix, totalSizeBytes)
+
+        assertEquals(GgufPreCheckResult.Reason.KEY_TOO_LONG, reasonOf(result))
+    }
 }

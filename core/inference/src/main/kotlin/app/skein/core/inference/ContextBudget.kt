@@ -104,9 +104,18 @@ public class ContextBudget(
         systemPrompt: String,
     ): TokenBudget {
         val systemTokens = countTokens(systemPrompt)
-        val remainder = activeContextLength - reserveForAnswer - systemTokens - config.safetyMargin
-        val retrievedShare = (remainder * config.retrievedFraction).toInt()
-        val maxRetrievedTokens = minOf(config.maxRetrievedTokensCap, retrievedShare).coerceAtLeast(0)
+        val remainder =
+            (
+                activeContextLength.toLong() -
+                    reserveForAnswer.toLong() -
+                    systemTokens.toLong() -
+                    config.safetyMargin.toLong()
+            ).coerceAtLeast(0L)
+        val retrievedShare = (remainder.toDouble() * config.retrievedFraction).toLong()
+        val maxRetrievedTokens =
+            minOf(config.maxRetrievedTokensCap.toLong(), retrievedShare)
+                .coerceIn(0L, Int.MAX_VALUE.toLong())
+                .toInt()
         val effectiveContextLength =
             (activeContextLength.toLong() - config.safetyMargin.toLong())
                 .coerceIn(1L, Int.MAX_VALUE.toLong())

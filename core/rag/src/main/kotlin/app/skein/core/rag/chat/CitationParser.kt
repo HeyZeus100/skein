@@ -18,16 +18,18 @@
 // model echoed it — never becomes a [Segment.Citation]; retrieved content is
 // data, and nothing it contains can make itself citable.
 //
-// ## The 8-character unclosed-bracket timeout (bead `skein-n5q`)
+// ## Unclosed-bracket timeout and group limits (bead `skein-n5q`)
 //
-// A `[` starts a tentative citation. If its closing `]` has not arrived after
-// 8 more characters, the `[` and those 8 characters are folded back into
-// plain text and scanning resumes on the character that would have been the
-// 9th — so `"before [123456789 after"` (nine digits between the brackets)
-// round-trips byte-for-byte as one [Segment.Text], never a dropped or hung
-// bracket. This bounds how much text a single unterminated `[` can hold
-// hostage in the tail buffer, independent of how the model's own output is
-// shaped.
+// A `[` starts a tentative citation. Each comma-separated entry is bounded to
+// `CitationFilter.MAX_ENTRY_CHARS` (8) characters and the whole bracket group
+// to `CitationFilter.MAX_BRACKET_CHARS` (64) characters — matching
+// `CitationFilter` verbatim. If an entry exceeds 8 characters without `,` or
+// `]`, or the group exceeds 64 characters, the `[` and buffered characters are
+// folded back into plain text and scanning resumes on the character that
+// triggered the timeout — so `"before [123456789 after"` round-trips
+// byte-for-byte as one [Segment.Text] while multi-source groups such as
+// `"[1, 2, 3, 4]"` resolve identically to `CitationFilter`. A nested `[`
+// folds the outer prefix back into plain text and starts a fresh candidate.
 //
 // ## Grouped markers `[N, M]`
 //

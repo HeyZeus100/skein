@@ -37,5 +37,21 @@ internal fun ThermalAction.toThermalState(nowMs: Long): ThermalState =
     when (this) {
         ThermalAction.Nominal -> ThermalState.Nominal
         is ThermalAction.Reduced -> ThermalState.Reduced(threads)
-        is ThermalAction.Paused -> ThermalState.Paused(untilMs = nowMs + durationSeconds * 1_000L)
+        is ThermalAction.Paused -> {
+            val pauseMillis =
+                if (durationSeconds > Long.MAX_VALUE / MILLIS_PER_SECOND) {
+                    Long.MAX_VALUE
+                } else {
+                    durationSeconds * MILLIS_PER_SECOND
+                }
+            val untilMs =
+                if (nowMs >= 0L && pauseMillis > Long.MAX_VALUE - nowMs) {
+                    Long.MAX_VALUE
+                } else {
+                    nowMs + pauseMillis
+                }
+            ThermalState.Paused(untilMs = untilMs)
+        }
     }
+
+private const val MILLIS_PER_SECOND: Long = 1_000L

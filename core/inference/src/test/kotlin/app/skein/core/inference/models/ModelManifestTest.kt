@@ -204,4 +204,30 @@ class ModelManifestTest {
         assertThat((result as ManifestParse.Refused).refusal)
             .isInstanceOf(ModelVerification.MalformedManifest::class.java)
     }
+
+    @Test
+    fun `exponent-form numeric fields are refused consistently with validate-manifests`() {
+        val expVersion =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"manifest_version\": 2",
+                "\"manifest_version\": 2e0",
+            )
+        val expSize =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"size_bytes\": 4096",
+                "\"size_bytes\": 4096e0",
+            )
+        val expContext =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"capabilities\": [\"text\"],",
+                "\"capabilities\": [\"text\"],\n  \"context_length\": 512e0,",
+            )
+
+        for (doc in listOf(expVersion, expSize, expContext)) {
+            val result = ModelManifest.parse(doc)
+            assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+            assertThat((result as ManifestParse.Refused).refusal)
+                .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        }
+    }
 }

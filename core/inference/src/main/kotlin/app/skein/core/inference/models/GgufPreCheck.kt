@@ -302,8 +302,13 @@ public object GgufPreCheck {
                 readCount(wide) ?: return null to (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
             if (length < 0) return null to GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
             if (length > MAX_KEY_LENGTH) {
-                val refusal = skipSpan(length) ?: GgufPreCheckResult.Reason.KEY_TOO_LONG
-                return null to refusal
+                val refusal = checkSpan(length)
+                return null to
+                    if (refusal == GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE) {
+                        GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
+                    } else {
+                        GgufPreCheckResult.Reason.KEY_TOO_LONG
+                    }
             }
             val text =
                 readAsciiOrRefuse(length) ?: return null to (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)

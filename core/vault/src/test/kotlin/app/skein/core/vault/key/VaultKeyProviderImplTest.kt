@@ -634,9 +634,9 @@ class VaultKeyProviderImplTest {
             val rewrap = provider.rewrapNoUi(VaultKeyProvider.Factor.DEVICE_CREDENTIAL) as RewrapResult.Success
             val newToken = (provider.unlockNoUi(VaultKeyProvider.Factor.BIOMETRIC) as UnlockResult.Success).token
             // Assert
-            assertThat(rewrap.token).isNotNull()
-            assertThat(rewrap.token!!.epoch).isGreaterThan(firstToken.epoch)
-            assertThat(newToken.epoch).isGreaterThan(rewrap.token!!.epoch)
+            val rewrapToken = checkNotNull(rewrap.token)
+            assertThat(rewrapToken.epoch).isGreaterThan(firstToken.epoch)
+            assertThat(newToken.epoch).isGreaterThan(rewrapToken.epoch)
         }
 
     // ---- integration -------------------------------------------------

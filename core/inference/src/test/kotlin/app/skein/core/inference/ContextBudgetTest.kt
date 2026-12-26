@@ -156,4 +156,17 @@ class ContextBudgetTest {
             assertThat(budget.contextLength).isGreaterThan(0)
             assertThat(budget.maxRetrievedTokens).isEqualTo(0)
         }
+
+    @Test
+    fun `computeBudget does not underflow remainder when reserveForAnswer and systemPrompt exceed Int range`() =
+        runTest {
+            val largeSystemCounter = TokenCounter { 20_000 }
+            val contextBudget =
+                ContextBudget(largeSystemCounter, InferenceConfig(contextLengthCap = 16_384, safetyMargin = 128))
+
+            val budget = contextBudget.computeBudget(reserveForAnswer = Int.MAX_VALUE, systemPrompt = "large")
+
+            assertThat(budget.contextLength).isEqualTo(16_384 - 128)
+            assertThat(budget.maxRetrievedTokens).isEqualTo(0)
+        }
 }
