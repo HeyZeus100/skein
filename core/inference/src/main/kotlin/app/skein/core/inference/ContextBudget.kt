@@ -107,8 +107,12 @@ public class ContextBudget(
         val remainder = activeContextLength - reserveForAnswer - systemTokens - config.safetyMargin
         val retrievedShare = (remainder * config.retrievedFraction).toInt()
         val maxRetrievedTokens = minOf(config.maxRetrievedTokensCap, retrievedShare).coerceAtLeast(0)
+        val effectiveContextLength =
+            (activeContextLength.toLong() - config.safetyMargin.toLong())
+                .coerceIn(1L, Int.MAX_VALUE.toLong())
+                .toInt()
         return TokenBudget(
-            contextLength = activeContextLength - config.safetyMargin,
+            contextLength = effectiveContextLength,
             reserveForAnswer = reserveForAnswer,
             maxRetrievedTokens = maxRetrievedTokens,
         )

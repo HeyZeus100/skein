@@ -106,4 +106,102 @@ class ModelManifestTest {
 
         assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
     }
+
+    @Test
+    fun `quoted integer fields are refused`() {
+        val quotedVersion =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"manifest_version\": 2",
+                "\"manifest_version\": \"2\"",
+            )
+        val quotedSize =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"size_bytes\": 4096",
+                "\"size_bytes\": \"4096\"",
+            )
+
+        assertThat((ModelManifest.parse(quotedVersion) as ManifestParse.Refused).refusal)
+            .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        assertThat((ModelManifest.parse(quotedSize) as ManifestParse.Refused).refusal)
+            .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+    }
+
+    @Test
+    fun `manifest_version outside 32-bit int range is refused without truncation`() {
+        val overflowing =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"manifest_version\": 2",
+                "\"manifest_version\": 4294967298",
+            )
+
+        val result = ModelManifest.parse(overflowing)
+
+        assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+        assertThat((result as ManifestParse.Refused).refusal)
+            .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+    }
+
+    @Test
+    fun `context_length outside 32-bit int range is refused without truncation`() {
+        val overflowing =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"capabilities\": [\"text\"],",
+                "\"capabilities\": [\"text\"],\n  \"context_length\": 4294967808,",
+            )
+
+        val result = ModelManifest.parse(overflowing)
+
+        assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+        assertThat((result as ManifestParse.Refused).refusal)
+            .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+    }
+
+    @Test
+    fun `malformed context_length is refused rather than defaulting`() {
+        for (badValue in listOf("\"bad\"", "\"16384\"", "16384.5", "null", "true", "{}")) {
+            val document =
+                manifestJson(defaultFixtureFiles()).replace(
+                    "\"capabilities\": [\"text\"],",
+                    "\"capabilities\": [\"text\"],\n  \"context_length\": $badValue,",
+                )
+
+            val result = ModelManifest.parse(document)
+
+            assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+            assertThat((result as ManifestParse.Refused).refusal)
+                .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        }
+    }
+
+    @Test
+    fun `malformed companion required flag is refused rather than defaulting`() {
+        for (badValue in listOf("\"false\"", "\"bad\"", "1", "null")) {
+            val document =
+                manifestJson(defaultFixtureFiles()).replaceFirst(
+                    "\"required\": true",
+                    "\"required\": $badValue",
+                )
+
+            val result = ModelManifest.parse(document)
+
+            assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+            assertThat((result as ManifestParse.Refused).refusal)
+                .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        }
+    }
+
+    @Test
+    fun `non-string optional blake3 field is refused rather than silently ignored`() {
+        val document =
+            manifestJson(defaultFixtureFiles()).replace(
+                "\"capabilities\": [\"text\"],",
+                "\"capabilities\": [\"text\"],\n  \"blake3\": 123,",
+            )
+
+        val result = ModelManifest.parse(document)
+
+        assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+        assertThat((result as ManifestParse.Refused).refusal)
+            .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+    }
 }

@@ -51,24 +51,29 @@ class TokenBatcher(
 ) {
     private val pieces = mutableListOf<String>()
     private val ids = mutableListOf<Int>()
-    private var bytes = 0
+    private var bytes: Long = 0L
     private var windowStartNanos: Long? = null
 
     /** Pieces shed under backpressure and not yet reported to the client. */
     var droppedPieces: Int = 0
         private set
 
-    /** Adds one token's text, flushing if either threshold is now met. */
+    /** Adds one token's text, flushing before appending if adding it would exceed the byte cap. */
     fun offer(
         piece: String,
         id: Int,
     ) {
-        if (windowStartNanos == null) windowStartNanos = nowNanos()
+        val pieceBytes = piece.length.toLong() * 2L + ID_BYTES
+        if (pieces.isNotEmpty() && bytes + pieceBytes > TransportRules.TOKEN_BATCH_MAX_BYTES) {
+            flush()
+        }
+        val now = nowNanos()
+        if (windowStartNanos == null) windowStartNanos = now
         pieces += piece
         ids += id
-        bytes += piece.length * 2 + ID_BYTES
+        bytes += pieceBytes
 
-        val elapsed = nowNanos() - (windowStartNanos ?: nowNanos())
+        val elapsed = now - (windowStartNanos ?: now)
         val due =
             pieces.size >= TransportRules.TOKEN_BATCH_MAX_TOKENS ||
                 bytes >= TransportRules.TOKEN_BATCH_MAX_BYTES ||
@@ -98,7 +103,7 @@ class TokenBatcher(
     private fun reset() {
         pieces.clear()
         ids.clear()
-        bytes = 0
+        bytes = 0L
         windowStartNanos = null
     }
 

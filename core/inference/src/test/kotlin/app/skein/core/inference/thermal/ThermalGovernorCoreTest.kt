@@ -324,4 +324,72 @@ class ThermalGovernorCoreTest {
         val renewed = h.core.state.value as ThermalState.Paused
         assertThat(renewed.untilMs).isGreaterThan(firstDeadline)
     }
+
+    @Test
+    fun `tick shortly before Paused expiry does not suppress re-evaluation at exact expiry`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+        h.core.tick() // enters Paused, untilMs = t0 + 60_000
+
+        // Tick 500ms before expiry (a no-op while paused).
+        h.clock.advance(59_500)
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(1)
+
+        // Advance to exact expiry with cooled headroom — must re-evaluate immediately.
+        h.headroom.value = 0.10f
+        h.clock.advance(500)
+        h.core.tick()
+
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        assertThat(h.core.state.value).isEqualTo(ThermalState.Nominal)
+    }
+
+    @Test
+    fun `deactivate and reactivate while Paused preserves post-pause hysteresis`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+        h.core.tick() // enters Paused (index 2, threshold 0.90, hysteresis floor 0.85)
+        val firstDeadline = (h.core.state.value as ThermalState.Paused).untilMs
+
+        // Caller deactivates while paused, then reactivates before evaluating expiry.
+        h.core.deactivate("inference")
+        h.core.activate("inference")
+
+        // At expiry, headroom 0.87 is inside [0.85, 0.90): must remain Paused (re-armed),
+        // not drop to Reduced as if evaluated from Nominal (index 0).
+        h.headroom.value = 0.87f
+        h.clock.advance(60_000)
+        h.core.tick()
+
+        assertThat(h.core.state.value).isInstanceOf(ThermalState.Paused::class.java)
+        assertThat((h.core.state.value as ThermalState.Paused).untilMs).isGreaterThan(firstDeadline)
+    }
+
+    @Test
+    fun `backward wall-clock skew does not stall unforced polling`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.10f
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(1)
+
+        // Clock steps backward (e.g., NTP correction); next unforced tick must not stall.
+        h.clock.advance(-5_000)
+        h.headroom.value = 0.80f
+        h.core.tick()
+
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        assertThat(h.core.state.value).isEqualTo(ThermalState.Reduced(threads = 2))
+
+        // Cadence resumes normally after recovering from backward skew.
+        h.clock.advance(500)
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        h.clock.advance(500)
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(3)
+    }
 }

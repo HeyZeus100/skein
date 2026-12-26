@@ -70,6 +70,7 @@
 package app.skein.core.rag.chat
 
 import app.skein.core.model.Retrieved
+import app.skein.security.prompt.CitationFilter
 
 /**
  * Incremental citation parser. One instance per streamed assistant turn —
@@ -90,6 +91,9 @@ public class CitationParser(
     /** Non-null while scanning the content of an unclosed `[...`; holds everything seen since the `[`. */
     private var bracket: StringBuilder? = null
 
+    /** Characters accumulated in the current comma-separated segment inside [bracket]. */
+    private var segmentChars: Int = 0
+
     /**
      * Feeds the next `Token.Text.text` piece and returns every [Segment] that
      * can already be emitted with certainty. May return an empty list (most
@@ -105,21 +109,33 @@ public class CitationParser(
             if (open == null) {
                 if (char == '[') {
                     bracket = StringBuilder()
+                    segmentChars = 0
                 } else {
                     pending.append(char)
                 }
             } else if (char == ']') {
                 closeBracket(open, out)
                 bracket = null
-            } else if (open.length >= MAX_BRACKET_CHARS) {
+                segmentChars = 0
+            } else if (char == '[') {
+                // A nested `[` cannot belong to the outer candidate; fold the
+                // outer prefix into plain text and start a fresh candidate.
+                pending.append(OPEN_BRACKET).append(open)
+                bracket = StringBuilder()
+                segmentChars = 0
+            } else if (open.length >= CitationFilter.MAX_BRACKET_CHARS ||
+                (char != ',' && segmentChars >= CitationFilter.MAX_ENTRY_CHARS)
+            ) {
                 // Timeout: the `[` never closed in time. Fold it back into
                 // plain text and reprocess this same character as ordinary
                 // text (it was never consumed into `open`).
                 pending.append(OPEN_BRACKET).append(open)
                 bracket = null
+                segmentChars = 0
                 continue
             } else {
                 open.append(char)
+                segmentChars = if (char == ',') 0 else segmentChars + 1
             }
             index += 1
         }
@@ -149,6 +165,7 @@ public class CitationParser(
     public fun flush(): List<Segment> {
         bracket?.let { pending.append(OPEN_BRACKET).append(it) }
         bracket = null
+        segmentChars = 0
         if (pending.isEmpty()) return emptyList()
         val text = pending.toString()
         pending.setLength(0)
@@ -166,11 +183,10 @@ public class CitationParser(
         buffer: StringBuilder,
         out: MutableList<Segment>,
     ) {
-        val inner = buffer.toString()
-        val entries = digitEntries(inner)
-        val validMarkers = entries?.mapNotNull { it.toIntOrNull() }?.filter { it in citations }
+        val entries = CitationFilter.parseBracketGroup(buffer)
+        val validMarkers = entries?.filter { it in citations }
         if (entries == null || validMarkers.isNullOrEmpty()) {
-            pending.append(OPEN_BRACKET).append(inner).append(CLOSE_BRACKET)
+            pending.append(OPEN_BRACKET).append(buffer).append(CLOSE_BRACKET)
             return
         }
         if (pending.isNotEmpty()) {
@@ -180,23 +196,7 @@ public class CitationParser(
         for (marker in validMarkers) out += Segment.Citation(marker, citations.getValue(marker))
     }
 
-    /**
-     * Splits [inner] on commas and trims each piece, returning the trimmed
-     * entries only when every one of them is non-empty and every character
-     * in it is an ASCII digit. `null` for anything else (an empty bracket,
-     * `[i]`, `[a, b]`, `[1,]`) — those are not a citation shape at all, so the
-     * whole bracket stays literal text.
-     */
-    private fun digitEntries(inner: String): List<String>? {
-        if (inner.isEmpty()) return null
-        val parts = inner.split(',').map { it.trim() }
-        if (parts.any { part -> part.isEmpty() || part.any { c -> c !in '0'..'9' } }) return null
-        return parts
-    }
-
     private companion object {
-        /** Bead `skein-n5q`: "a `[` that never closes within 8 characters is flushed as text". */
-        const val MAX_BRACKET_CHARS: Int = 8
         const val OPEN_BRACKET: Char = '['
         const val CLOSE_BRACKET: Char = ']'
     }

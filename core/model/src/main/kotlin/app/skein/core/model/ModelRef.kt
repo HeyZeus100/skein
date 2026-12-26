@@ -86,7 +86,9 @@ public sealed interface ModelRef {
             require(!urlShaped && remoteModelName.none { it.isISOControl() }) {
                 "remoteModelName must be a model name, not a URL or credential"
             }
-            require(contextLength > 0) { "contextLength must be positive" }
+            require(contextLength >= MIN_CONTEXT_LENGTH) {
+                "contextLength must be at least $MIN_CONTEXT_LENGTH"
+            }
         }
 
         override val identity: String get() = "$REMOTE_IDENTITY_PREFIX${runsOn.db}:$endpointId:$remoteModelName"
@@ -95,6 +97,7 @@ public sealed interface ModelRef {
     public companion object {
         public const val REMOTE_IDENTITY_PREFIX: String = "remote:"
         public const val MAX_REMOTE_NAME_LENGTH: Int = 200
+        public const val MIN_CONTEXT_LENGTH: Int = 512
         private val ENDPOINT_ID = Regex("[A-Za-z0-9_-]+")
     }
 }

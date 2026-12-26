@@ -487,11 +487,11 @@ public class VaultKeyProviderImpl internal constructor(
                     // next recovery attempt starts over from step 1.
                     return RewrapResult.Failed(e.kind.reason)
                 }
-            epoch.incrementAndGet()
+            val mintedEpoch = epoch.incrementAndGet()
             zero(master)
             master = recoveredMaster
             ownershipTransferred = true
-            return RewrapResult.Success(newVersion)
+            return RewrapResult.Success(newVersion, AuthorizationToken(mintedEpoch))
         } finally {
             if (!ownershipTransferred) {
                 zero(recoveredMaster)

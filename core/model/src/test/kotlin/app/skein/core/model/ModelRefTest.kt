@@ -119,5 +119,10 @@ class ModelRefTest {
         assertThrows(IllegalArgumentException::class.java) { remote(remoteModelName = "m".repeat(201)) }
         remote(remoteModelName = "org/model-name:q4")
         assertThrows(IllegalArgumentException::class.java) { remote(contextLength = 0) }
+        assertThrows(IllegalArgumentException::class.java) { remote(contextLength = 1) }
+        assertThrows(IllegalArgumentException::class.java) { remote(contextLength = 64) }
+        assertThrows(IllegalArgumentException::class.java) { remote(contextLength = 128) }
+        assertThrows(IllegalArgumentException::class.java) { remote(contextLength = 511) }
+        assertEquals(512, remote(contextLength = 512).contextLength)
     }
 }

@@ -18,6 +18,7 @@
   ],
   "properties": {
     "manifest_version": {
+      "type": "integer",
       "const": 2,
       "description": "Schema version. Const, not a range: a reader that does not know this exact shape must refuse rather than guess."
     },

@@ -279,9 +279,14 @@ public sealed class UnlockResult {
 
 /** Outcome of [VaultKeyProvider.rewrapAfterInvalidation]. */
 public sealed class RewrapResult {
-    /** The dead factor now has a fresh Layer-0 entry wrapping the SAME 32 bytes. */
+    /**
+     * The dead factor now has a fresh Layer-0 entry wrapping the SAME 32 bytes.
+     * [token], when present, carries the provider's monotonic session epoch for
+     * the immediately unlocked session.
+     */
     public data class Success(
         public val newKeyVersion: Int,
+        public val token: AuthorizationToken? = null,
     ) : RewrapResult()
 
     public object UserCancelled : RewrapResult()

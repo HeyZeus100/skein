@@ -133,4 +133,27 @@ class ContextBudgetTest {
             // Assert
             assertThat(budget.contextLength).isEqualTo(16_384 - 128)
         }
+
+    @Test
+    fun `computeBudget never emits non-positive contextLength when window is smaller than safety margin`() =
+        runTest {
+            val tinyModel =
+                Model(
+                    id = "tiny",
+                    name = "Tiny",
+                    path = "/tiny",
+                    sha256 = "ef".repeat(32),
+                    format = ModelFormat.GGUF,
+                    capabilities = emptySet(),
+                    sizeBytes = 1,
+                    contextLength = 64,
+                )
+            val contextBudget = ContextBudget(counter, InferenceConfig(contextLengthCap = 16_384, safetyMargin = 128))
+            contextBudget.useModel(tinyModel)
+
+            val budget = contextBudget.computeBudget(reserveForAnswer = 64, systemPrompt = "hi")
+
+            assertThat(budget.contextLength).isGreaterThan(0)
+            assertThat(budget.maxRetrievedTokens).isEqualTo(0)
+        }
 }

@@ -165,12 +165,11 @@ public class UnlockManager
         private var completedLockGeneration = 0L
         private var pendingAuthentication: Job? = null
 
-        // Independent, monotonic — bumped once per successful unlock or
-        // successful rewrap, and once per lock. Used to mint the
-        // `AuthorizationToken` we surface AFTER a rewrap (where
-        // `VaultKeyProvider.rewrapAfterInvalidation` returns a `RewrapResult`
-        // that does not carry a token of its own).
-        private val recoveryEpoch = AtomicLong(0L)
+        // Strictly monotonic high-water mark across every published unlock,
+        // recovery, and lock epoch so a recovered session (or subsequent
+        // unlock) never reuses or regresses behind an epoch already revoked
+        // by downstream session gates.
+        private val highestEpoch = AtomicLong(0L)
 
         // Last successful poke() or unlock timestamp, in `clock.millis()`.
         // Read outside the mutex; volatile guarantees the read gets the
@@ -330,25 +329,29 @@ public class UnlockManager
                 when (result) {
                     is UnlockResult.Success -> {
                         val callerIsActive = currentCoroutineContext().isActive
+                        var publishedToken: AuthorizationToken? = null
                         val accepted =
                             synchronized(authenticationGuard) {
                                 if (requestGeneration != lockRequestGeneration || !callerIsActive) {
                                     false
                                 } else {
                                     val now = clock.millis()
+                                    val token = AuthorizationToken(nextMonotonicEpoch(result.token.epoch))
+                                    publishedToken = token
                                     lastActivityMillis = now
-                                    _authorizationToken.value = result.token
+                                    _authorizationToken.value = token
                                     _recoveryFactor.value = null
-                                    _state.value = UnlockState.Unlocked(now, result.token)
+                                    _state.value = UnlockState.Unlocked(now, token)
                                     true
                                 }
                             }
-                        if (!accepted) {
+                        val token = publishedToken
+                        if (!accepted || token == null) {
                             discardPendingUnlock(retryState)
                             return@withLock UnlockOutcome.UserCancelled
                         }
-                        notifyOnUnlocked(result.token.epoch)
-                        UnlockOutcome.Success(result.token)
+                        notifyOnUnlocked(token.epoch)
+                        UnlockOutcome.Success(token)
                     }
                     is UnlockResult.KeyPermanentlyInvalidated -> {
                         if (!recovering) _recoveryFactor.value = result.factor
@@ -465,7 +468,8 @@ public class UnlockManager
                 is UnlockState.Unlocked, is UnlockState.Unlocking -> Unit
             }
             _state.value = UnlockState.Locking(reason)
-            val epoch = _authorizationToken.value?.epoch ?: recoveryEpoch.get()
+            val epoch = _authorizationToken.value?.epoch ?: highestEpoch.get()
+            highestEpoch.accumulateAndGet(epoch, ::maxOf)
 
             val allAcked = notifyOnLocking(epoch, observerBudgetMillis)
             // skein-1bx4 — the plan's step (3), `VaultManager.close()`, runs
@@ -551,7 +555,7 @@ public class UnlockManager
                         }
                         val now = clock.millis()
                         lastActivityMillis = now
-                        val minted = AuthorizationToken(recoveryEpoch.incrementAndGet())
+                        val minted = AuthorizationToken(nextMonotonicEpoch(result.token?.epoch))
                         _authorizationToken.value = minted
                         _recoveryFactor.value = null
                         _state.value = UnlockState.Unlocked(now, minted)
@@ -586,6 +590,12 @@ public class UnlockManager
             }
 
         // ---- idle-lock ---------------------------------------------------
+
+        private fun nextMonotonicEpoch(candidate: Long?): Long =
+            highestEpoch.updateAndGet { prev ->
+                val floor = prev + 1L
+                if (candidate != null && candidate > prev) candidate else floor
+            }
 
         private fun logMissingKey(
             operation: String,

@@ -133,6 +133,54 @@ class TokenBatcherTest {
         assertEquals(1, sent.size)
     }
 
+    @Test
+    fun `offer flushes buffered tokens before appending when incoming token would exceed max bytes`() {
+        val batcher = batcher()
+        // 8188 chars * 2 + 4 = 16380 bytes (< 16384); next 1-char token adds 6 bytes -> 16386 > 16384.
+        val nearFull = "x".repeat(8188)
+        batcher.offer(nearFull, 1)
+        assertTrue(sent.isEmpty())
+
+        batcher.offer("a", 2)
+
+        assertEquals(1, sent.size)
+        assertEquals(listOf(nearFull), sent[0].pieces.toList())
+        assertEquals(listOf(1), sent[0].ids.toList())
+
+        batcher.flush()
+        assertEquals(2, sent.size)
+        assertEquals(listOf("a"), sent[1].pieces.toList())
+        assertEquals(listOf(2), sent[1].ids.toList())
+    }
+
+    @Test
+    fun `offer keeps incoming token in current batch when total lands exactly on max bytes`() {
+        val batcher = batcher()
+        // 8187 chars * 2 + 4 = 16378 bytes; next 1-char token adds 6 bytes -> 16384 exact.
+        val almostFull = "x".repeat(8187)
+        batcher.offer(almostFull, 1)
+        assertTrue(sent.isEmpty())
+
+        batcher.offer("a", 2)
+
+        assertEquals(1, sent.size)
+        assertEquals(listOf(almostFull, "a"), sent.single().pieces.toList())
+        assertEquals(listOf(1, 2), sent.single().ids.toList())
+    }
+
+    @Test
+    fun `offer flushes buffered batch before emitting an oversized single token`() {
+        val batcher = batcher()
+        val oversized = "y".repeat(TransportRules.TOKEN_BATCH_MAX_BYTES)
+        batcher.offer("first", 1)
+
+        batcher.offer(oversized, 2)
+
+        assertEquals(2, sent.size)
+        assertEquals(listOf("first"), sent[0].pieces.toList())
+        assertEquals(listOf(oversized), sent[1].pieces.toList())
+    }
+
     // -------------------------------------------------------- backpressure
 
     @Test
