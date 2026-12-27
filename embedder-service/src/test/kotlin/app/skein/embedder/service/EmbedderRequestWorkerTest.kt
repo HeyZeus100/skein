@@ -159,6 +159,51 @@ class EmbedderRequestWorkerTest {
         }
     }
 
+    @Test
+    fun workerRemainsBusyThroughLateDiscardAfterTimeout() {
+        val gate = EmbedderSessionGate().apply { authorize(7) }
+        EmbedderRequestWorker(gate, timeoutMillis = 50).use { worker ->
+            val finishAction = CountDownLatch(1)
+            val enteredDiscard = CountDownLatch(1)
+            val finishDiscard = CountDownLatch(1)
+            try {
+                val error =
+                    assertThrows(EmbedderRequestException::class.java) {
+                        worker.run(
+                            7,
+                            1,
+                            discardResult = {
+                                enteredDiscard.countDown()
+                                awaitUninterruptibly(finishDiscard)
+                            },
+                        ) {
+                            awaitUninterruptibly(finishAction)
+                            42
+                        }
+                    }
+                assertEquals(EmbedderRequestFailure.TIMED_OUT, error.failure)
+                finishAction.countDown()
+                assertTrue(enteredDiscard.await(2, TimeUnit.SECONDS))
+                assertTrue(worker.isBusy())
+                assertTrue(worker.isBusyThrough(7))
+                assertEquals(
+                    EmbedderRequestFailure.BUSY,
+                    assertThrows(EmbedderRequestException::class.java) {
+                        worker.run(7, 2) { 0 }
+                    }.failure,
+                )
+            } finally {
+                finishAction.countDown()
+                finishDiscard.countDown()
+            }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (worker.isBusy() && System.nanoTime() < deadline) {
+                Thread.sleep(5)
+            }
+            assertFalse(worker.isBusy())
+        }
+    }
+
     private fun awaitUninterruptibly(latch: CountDownLatch) {
         while (true) {
             try {

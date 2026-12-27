@@ -7,6 +7,7 @@ import app.skein.ipc.EmbedderTokenCountRequest
 import app.skein.ipc.EntitySpanParcel
 import app.skein.ipc.ErrorCode
 import app.skein.ipc.ErrorCodes
+import app.skein.ipc.ExtractEntitiesRequest
 import app.skein.ipc.ManifestBinding
 import app.skein.ipc.ManifestFileRef
 import org.junit.Assert.assertEquals
@@ -191,6 +192,75 @@ class EmbedderEndpointTest {
             }
             assertCode(ErrorCode.SESSION_LOCKED) {
                 endpoint.tokenCountForSession(EmbedderTokenCountRequest("synthetic", 7, 2))
+            }
+        }
+    }
+
+    @Test
+    fun embedRejectsZeroMagnitudeAndOutOfRangeInt8Vectors() {
+        val invalidOutputs =
+            listOf(
+                ByteArray(256),
+                ByteArray(256) { 1 }.apply { this[0] = Byte.MIN_VALUE },
+                ByteArray(512) { index -> if (index < 256) 1 else 0 },
+            )
+        var nextIndex = 0
+        val backend =
+            object : TestBackend() {
+                override fun embed(
+                    texts: List<String>,
+                    isQuery: Boolean,
+                    cancellation: EmbedderCancellation,
+                ): ByteArray = invalidOutputs[nextIndex++].copyOf()
+            }
+        EmbedderEndpoint(EmbedderBackendFactory { _, _, _, _ -> backend }, {}).use { endpoint ->
+            endpoint.onSessionUnlocked(7)
+            assertEquals(ErrorCode.OK, endpoint.load(request()))
+            assertCode(ErrorCode.INVALID_MODEL) {
+                endpoint.embed(EmbedRequest(listOf("zero"), sessionEpoch = 7, requestId = 2))
+            }
+            assertCode(ErrorCode.INVALID_MODEL) {
+                endpoint.embed(EmbedRequest(listOf("min-byte"), sessionEpoch = 7, requestId = 3))
+            }
+            assertCode(ErrorCode.INVALID_MODEL) {
+                endpoint.embed(EmbedRequest(listOf("ok", "zero"), sessionEpoch = 7, requestId = 4))
+            }
+        }
+    }
+
+    @Test
+    fun extractEntitiesRejectsNonFiniteScoresAndOutOfBoundsSpans() {
+        val badSpans =
+            listOf(
+                listOf(EntitySpanParcel(0, 3, "abc", "PER", Float.NaN)),
+                listOf(EntitySpanParcel(0, 3, "abc", "PER", Float.POSITIVE_INFINITY)),
+                listOf(EntitySpanParcel(-1, 2, "ab", "PER", 0.9f)),
+                listOf(EntitySpanParcel(3, 2, "", "PER", 0.9f)),
+                listOf(EntitySpanParcel(0, 10, "abcdef", "PER", 0.9f)),
+            )
+        var nextIndex = 0
+        val backend =
+            object : TestBackend() {
+                override fun extractEntities(
+                    text: String,
+                    labels: List<String>,
+                    cancellation: EmbedderCancellation,
+                ): List<EntitySpanParcel> = badSpans[nextIndex++]
+            }
+        EmbedderEndpoint(EmbedderBackendFactory { _, _, _, _ -> backend }, {}).use { endpoint ->
+            endpoint.onSessionUnlocked(7)
+            assertEquals(ErrorCode.OK, endpoint.load(request()))
+            badSpans.indices.forEach { offset ->
+                assertCode(ErrorCode.INVALID_MODEL) {
+                    endpoint.extractEntities(
+                        ExtractEntitiesRequest(
+                            text = "abcdef",
+                            labels = listOf("PER"),
+                            sessionEpoch = 7,
+                            requestId = 2 + offset,
+                        ),
+                    )
+                }
             }
         }
     }

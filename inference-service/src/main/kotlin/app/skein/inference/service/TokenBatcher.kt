@@ -139,9 +139,12 @@ class TokenBatcher private constructor(
      * Returns `true` iff all buffered pieces and [droppedPieces] were delivered
      * (`droppedPieces == 0`), or `false` if the transport remained saturated
      * with no eviction path (for example the legacy 3-argument constructor at
-     * the 8-batch ceiling). Callers requiring guaranteed terminal drop delivery
-     * under a full queue should construct via [withBoundedDelivery] backed by
-     * [CallbackDispatcher.deliverTokens].
+     * the 8-batch ceiling, or when bounded delivery itself returns `false`).
+     * Callers requiring guaranteed terminal drop delivery under a full queue
+     * should construct via [withBoundedDelivery] backed by
+     * [CallbackDispatcher.deliverTokens], and drain any remaining unreported
+     * count via [drainDroppedPieces] as a terminal fallback when `finish`
+     * returns `false`.
      */
     fun finish(): Boolean {
         flush()
