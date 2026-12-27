@@ -49,6 +49,41 @@ public class SafeFileNameTest {
         assertThat(SafeFileName.sanitize("Weekly Planning Notes")).isEqualTo("Weekly Planning Notes")
     }
 
+    @Test
+    public fun `sanitize strips colons and rejects dot-only directory segments`() {
+        assertThat(SafeFileName.sanitize("Meeting: Q4")).isEqualTo("Meeting Q4")
+        assertThat(SafeFileName.sanitize(".")).isEqualTo("untitled")
+        assertThat(SafeFileName.sanitize("..")).isEqualTo("untitled")
+        assertThat(SafeFileName.sanitize("...")).isEqualTo("untitled")
+        assertThat(SafeFileName.sanitize("  . . .  ")).isEqualTo("untitled")
+        assertThat(SafeFileName.sanitize(":::")).isEqualTo("untitled")
+    }
+
+    @Test
+    public fun `sanitize strips trailing dots and spaces`() {
+        assertThat(SafeFileName.sanitize("report...")).isEqualTo("report")
+        assertThat(SafeFileName.sanitize("report . . ")).isEqualTo("report")
+        assertThat(SafeFileName.sanitize("archive.v1.")).isEqualTo("archive.v1")
+    }
+
+    @Test
+    public fun `sanitize prefixes Windows reserved device names case-insensitively including extensions`() {
+        val reserved =
+            listOf("CON", "PRN", "AUX", "NUL") +
+                (1..9).map { "COM$it" } +
+                (1..9).map { "LPT$it" }
+        for (name in reserved) {
+            assertThat(SafeFileName.sanitize(name)).isEqualTo("_$name")
+            assertThat(SafeFileName.sanitize(name.lowercase())).isEqualTo("_${name.lowercase()}")
+            assertThat(SafeFileName.sanitize("$name.md")).isEqualTo("_$name.md")
+            assertThat(SafeFileName.sanitize("$name...")).isEqualTo("_$name")
+        }
+        assertThat(SafeFileName.sanitize("CONSOLE")).isEqualTo("CONSOLE")
+        assertThat(SafeFileName.sanitize("COM0")).isEqualTo("COM0")
+        assertThat(SafeFileName.sanitize("COM10")).isEqualTo("COM10")
+        assertThat(SafeFileName.sanitize("LPT0")).isEqualTo("LPT0")
+    }
+
     // ---- uniqueName ----
 
     @Test

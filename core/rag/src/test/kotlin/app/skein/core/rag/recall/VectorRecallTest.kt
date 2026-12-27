@@ -20,9 +20,11 @@ import app.skein.core.model.Capability
 import app.skein.core.model.ChunkId
 import app.skein.core.model.DocId
 import app.skein.core.model.EmbedderService
+import app.skein.core.model.IndexStore
 import app.skein.core.model.Model
 import app.skein.core.model.ModelFormat
 import app.skein.core.model.NewChunk
+import app.skein.core.model.ScoredChunk
 import app.skein.testing.FakeEmbedderService
 import app.skein.testing.InMemoryIndexStore
 import com.google.common.truth.Truth.assertThat
@@ -145,6 +147,37 @@ class VectorRecallTest {
             val results = VectorRecall(index, embedder).recall("identical text")
 
             assertThat(results.map { it.chunkId }).containsExactly(lowerId, higherId).inOrder()
+        }
+
+    @Test
+    fun `non-finite knn similarities are dropped and finite out-of-range values clamp into 0 to 1`() =
+        runTest {
+            val embedder = loadedEmbedder()
+            val index =
+                object : IndexStore by InMemoryIndexStore() {
+                    override suspend fun knn(
+                        queryInt8: ByteArray,
+                        k: Int,
+                    ): List<ScoredChunk> =
+                        listOf(
+                            ScoredChunk(chunkId = 1L, score = Double.NaN),
+                            ScoredChunk(chunkId = 2L, score = Double.POSITIVE_INFINITY),
+                            ScoredChunk(chunkId = 3L, score = 1.0000005),
+                            ScoredChunk(chunkId = 4L, score = -1.0000005),
+                            ScoredChunk(chunkId = 5L, score = 0.5),
+                        )
+                }
+
+            val results = VectorRecall(index, embedder).recall("query", k = 5)
+
+            assertThat(results.map { it.chunkId }).containsExactly(3L, 5L, 4L).inOrder()
+            for (r in results) {
+                assertThat(r.score.isFinite()).isTrue()
+                assertThat(r.score).isAtLeast(0.0)
+                assertThat(r.score).isAtMost(1.0)
+            }
+            assertThat(results[0].score).isEqualTo(1.0)
+            assertThat(results[2].score).isEqualTo(0.0)
         }
 
     // ------------------------------------------------------------------

@@ -10,6 +10,7 @@ import java.io.File
  * and skips active ids rather than waiting for their metadata commit (the reverse order).
  */
 internal class AttachmentWriteRegistry private constructor() {
+    internal val publishLock = Any()
     private val active = mutableMapOf<DocId, Int>()
 
     suspend fun <T> reserve(

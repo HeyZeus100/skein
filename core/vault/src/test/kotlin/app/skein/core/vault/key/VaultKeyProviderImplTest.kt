@@ -8,6 +8,7 @@
 package app.skein.core.vault.key
 
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.StrongBoxUnavailableException
 import android.security.keystore.UserNotAuthenticatedException
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
@@ -739,4 +740,173 @@ class VaultKeyProviderImplTest {
         // Assert
         assertThat(e).isInstanceOf(java.security.InvalidKeyException::class.java)
     }
+
+    @Test
+    fun `setup cleans up biometric alias when credential key creation fails`() =
+        runTest {
+            val base = FakeKeystoreFacade(strongBoxAvailable = true)
+            val failingCredential =
+                object : KeystoreFacade by base {
+                    override fun createKey(
+                        alias: String,
+                        factor: VaultKeyProvider.Factor,
+                        requireStrongBox: Boolean,
+                    ) {
+                        if (alias == VaultKeyProviderImpl.ALIAS_CREDENTIAL) {
+                            throw IllegalStateException("credential keygen failed")
+                        }
+                        base.createKey(alias, factor, requireStrongBox)
+                    }
+                }
+            val provider = newProvider(keystore = failingCredential)
+
+            val result = provider.setupNoUi()
+
+            assertThat(result).isInstanceOf(SetupResult.Failed::class.java)
+            assertThat(base.containsAlias(VaultKeyProviderImpl.ALIAS_BIOMETRIC)).isFalse()
+            assertThat(base.containsAlias(VaultKeyProviderImpl.ALIAS_CREDENTIAL)).isFalse()
+        }
+
+    @Test
+    fun `setup returns Failed and cleans up biometric alias when StrongBox fallback creation fails`() =
+        runTest {
+            val base = FakeKeystoreFacade(strongBoxAvailable = true)
+            val failingFallback =
+                object : KeystoreFacade by base {
+                    override fun createKey(
+                        alias: String,
+                        factor: VaultKeyProvider.Factor,
+                        requireStrongBox: Boolean,
+                    ) {
+                        if (alias == VaultKeyProviderImpl.ALIAS_CREDENTIAL) {
+                            if (requireStrongBox) {
+                                throw StrongBoxUnavailableException("simulated StrongBox unavailable")
+                            }
+                            throw IllegalStateException("TEE fallback keygen failed")
+                        }
+                        base.createKey(alias, factor, requireStrongBox)
+                    }
+                }
+            val provider = newProvider(keystore = failingFallback)
+
+            val result = provider.setupNoUi()
+
+            assertThat(result).isInstanceOf(SetupResult.Failed::class.java)
+            assertThat(base.containsAlias(VaultKeyProviderImpl.ALIAS_BIOMETRIC)).isFalse()
+            assertThat(base.containsAlias(VaultKeyProviderImpl.ALIAS_CREDENTIAL)).isFalse()
+        }
+
+    @Test
+    fun `setup recreates biometric alias in TEE when credential key triggers StrongBox fallback`() =
+        runTest {
+            val base = FakeKeystoreFacade(strongBoxAvailable = true)
+            val secondStrongBoxFails =
+                object : KeystoreFacade by base {
+                    override fun createKey(
+                        alias: String,
+                        factor: VaultKeyProvider.Factor,
+                        requireStrongBox: Boolean,
+                    ) {
+                        if (alias == VaultKeyProviderImpl.ALIAS_CREDENTIAL && requireStrongBox) {
+                            throw StrongBoxUnavailableException("simulated StrongBox unavailable on second key")
+                        }
+                        base.createKey(alias, factor, requireStrongBox)
+                    }
+                }
+            val storage = FakeMasterKeyStorage()
+            val provider = newProvider(keystore = secondStrongBoxFails, storage = storage)
+
+            val result = provider.setupNoUi()
+
+            assertThat(result).isInstanceOf(SetupResult.StrongBoxUnavailableFallback::class.java)
+            assertThat(storage.readActive()?.strongBoxBacked).isFalse()
+            val latestByAlias = base.createCalls.associate { (alias, _, sb) -> alias to sb }
+            assertThat(latestByAlias[VaultKeyProviderImpl.ALIAS_BIOMETRIC]).isFalse()
+            assertThat(latestByAlias[VaultKeyProviderImpl.ALIAS_CREDENTIAL]).isFalse()
+        }
+
+    @Test
+    fun `setup deletes credential alias independently and skips TEE fallback when biometric delete throws`() =
+        runTest {
+            val base = FakeKeystoreFacade(strongBoxAvailable = true)
+            val deleteAttempts = mutableListOf<String>()
+            var failBiometricDelete = false
+            val throwingDeleteKeystore =
+                object : KeystoreFacade by base {
+                    override fun createKey(
+                        alias: String,
+                        factor: VaultKeyProvider.Factor,
+                        requireStrongBox: Boolean,
+                    ) {
+                        if (alias == VaultKeyProviderImpl.ALIAS_CREDENTIAL && requireStrongBox) {
+                            failBiometricDelete = true
+                            throw StrongBoxUnavailableException("simulated StrongBox unavailable")
+                        }
+                        base.createKey(alias, factor, requireStrongBox)
+                    }
+
+                    override fun deleteEntry(alias: String) {
+                        deleteAttempts += alias
+                        if (failBiometricDelete && alias == VaultKeyProviderImpl.ALIAS_BIOMETRIC) {
+                            throw IllegalStateException("simulated biometric delete failure")
+                        }
+                        base.deleteEntry(alias)
+                    }
+                }
+            val storage = FakeMasterKeyStorage()
+            val provider = newProvider(keystore = throwingDeleteKeystore, storage = storage)
+
+            val result = provider.setupNoUi()
+
+            assertThat(result).isInstanceOf(SetupResult.Failed::class.java)
+            assertThat(storage.readActive()).isNull()
+            // Cleanup must have attempted both aliases even though biometric deletion threw.
+            assertThat(deleteAttempts.takeLast(2))
+                .containsExactly(VaultKeyProviderImpl.ALIAS_BIOMETRIC, VaultKeyProviderImpl.ALIAS_CREDENTIAL)
+                .inOrder()
+            assertThat(base.containsAlias(VaultKeyProviderImpl.ALIAS_CREDENTIAL)).isFalse()
+            // Must NOT proceed into TEE fallback while cleanup left a half-created alias state.
+            assertThat(base.createCalls.none { (_, _, requireStrongBox) -> !requireStrongBox }).isTrue()
+        }
+
+    @Test
+    fun `setup cleans up credential alias and returns Failed when biometric delete throws on wrap rejection`() =
+        runTest {
+            val base = FakeKeystoreFacade(strongBoxAvailable = true)
+            base.rejectWrapForAlias += VaultKeyProviderImpl.ALIAS_BIOMETRIC
+            val deleteAttempts = mutableListOf<String>()
+            var failBiometricDelete = false
+            val throwingDeleteKeystore =
+                object : KeystoreFacade by base {
+                    override fun createKey(
+                        alias: String,
+                        factor: VaultKeyProvider.Factor,
+                        requireStrongBox: Boolean,
+                    ) {
+                        base.createKey(alias, factor, requireStrongBox)
+                        if (alias == VaultKeyProviderImpl.ALIAS_CREDENTIAL) {
+                            failBiometricDelete = true
+                        }
+                    }
+
+                    override fun deleteEntry(alias: String) {
+                        deleteAttempts += alias
+                        if (failBiometricDelete && alias == VaultKeyProviderImpl.ALIAS_BIOMETRIC) {
+                            throw IllegalStateException("simulated biometric delete failure")
+                        }
+                        base.deleteEntry(alias)
+                    }
+                }
+            val storage = FakeMasterKeyStorage()
+            val provider = newProvider(keystore = throwingDeleteKeystore, storage = storage)
+
+            val result = provider.setupNoUi()
+
+            assertThat(result).isInstanceOf(SetupResult.Failed::class.java)
+            assertThat(storage.readActive()).isNull()
+            assertThat(deleteAttempts.takeLast(2))
+                .containsExactly(VaultKeyProviderImpl.ALIAS_BIOMETRIC, VaultKeyProviderImpl.ALIAS_CREDENTIAL)
+                .inOrder()
+            assertThat(base.containsAlias(VaultKeyProviderImpl.ALIAS_CREDENTIAL)).isFalse()
+        }
 }

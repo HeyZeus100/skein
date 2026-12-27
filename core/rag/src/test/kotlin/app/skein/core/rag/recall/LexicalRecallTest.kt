@@ -235,6 +235,75 @@ class LexicalRecallTest {
             }
         }
 
+    @Test
+    fun `non-finite bm25 scores are dropped instead of poisoning all normalized scores`() =
+        runTest {
+            val fake =
+                FixedBm25IndexStore(
+                    delegate = InMemoryIndexStore(),
+                    fixed =
+                        listOf(
+                            ScoredChunk(chunkId = 1L, score = Double.NaN),
+                            ScoredChunk(chunkId = 2L, score = Double.POSITIVE_INFINITY),
+                            ScoredChunk(chunkId = 3L, score = 4.0),
+                            ScoredChunk(chunkId = 4L, score = 2.0),
+                        ),
+                )
+
+            val results = LexicalRecall(fake).recall("anything", k = 4)
+
+            assertThat(results.map { it.chunkId }).containsExactly(3L, 4L).inOrder()
+            assertThat(results[0].score).isWithin(1e-12).of(1.0)
+            assertThat(results[1].score).isWithin(1e-12).of(0.5)
+        }
+
+    @Test
+    fun `negative bm25 scores preserve relative ordering and stay within 0 to 1`() =
+        runTest {
+            val allNegative =
+                FixedBm25IndexStore(
+                    delegate = InMemoryIndexStore(),
+                    fixed =
+                        listOf(
+                            ScoredChunk(chunkId = 1L, score = -10.0),
+                            ScoredChunk(chunkId = 2L, score = -1.0),
+                            ScoredChunk(chunkId = 3L, score = -5.5),
+                        ),
+                )
+
+            val results = LexicalRecall(allNegative).recall("anything", k = 3)
+
+            assertThat(results.map { it.chunkId }).containsExactly(2L, 3L, 1L).inOrder()
+            assertThat(results.first().score).isWithin(1e-12).of(1.0)
+            for (r in results) {
+                assertThat(r.score.isFinite()).isTrue()
+                assertThat(r.score).isAtLeast(0.0)
+                assertThat(r.score).isAtMost(1.0)
+            }
+        }
+
+    @Test
+    fun `mixed negative and positive bm25 scores preserve strict relative ordering`() =
+        runTest {
+            val mixed =
+                FixedBm25IndexStore(
+                    delegate = InMemoryIndexStore(),
+                    fixed =
+                        listOf(
+                            ScoredChunk(chunkId = 1L, score = -2.0),
+                            ScoredChunk(chunkId = 2L, score = -1.0),
+                            ScoredChunk(chunkId = 3L, score = 1.0),
+                        ),
+                )
+
+            val results = LexicalRecall(mixed).recall("anything", k = 3)
+
+            assertThat(results.map { it.chunkId }).containsExactly(3L, 2L, 1L).inOrder()
+            assertThat(results[0].score).isWithin(1e-12).of(1.0)
+            assertThat(results[1].score).isWithin(1e-12).of(1.0 / 3.0)
+            assertThat(results[2].score).isWithin(1e-12).of(0.0)
+        }
+
     // ------------------------------------------------------------------
     // Fixture helpers
     // ------------------------------------------------------------------

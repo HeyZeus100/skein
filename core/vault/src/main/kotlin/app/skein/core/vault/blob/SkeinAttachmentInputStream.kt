@@ -39,16 +39,31 @@ import javax.crypto.spec.SecretKeySpec
  * copy, and the decrypted chunk buffer) on [close]; the caller still wipes
  * the arrays it passed in.
  */
-internal class SkeinAttachmentInputStream(
+internal class SkeinAttachmentInputStream internal constructor(
     file: File,
     fileKey: ByteArray,
     header: ByteArray,
     private val id: DocId,
+    openFile: (File) -> RandomAccessFile,
+    copyKey: (ByteArray) -> ByteArray = ByteArray::copyOf,
 ) : InputStream() {
-    private val keyBytes = fileKey.copyOf()
-    private val staticHeader = SkatFormat.staticHeaderOf(header)
-    private val raf = RandomAccessFile(file, "r")
-    private val fileLength = raf.length()
+    internal constructor(
+        file: File,
+        fileKey: ByteArray,
+        header: ByteArray,
+        id: DocId,
+    ) : this(
+        file = file,
+        fileKey = fileKey,
+        header = header,
+        id = id,
+        openFile = { target -> RandomAccessFile(target, "r") },
+    )
+
+    private val keyBytes: ByteArray
+    private val staticHeader: ByteArray
+    private val raf: RandomAccessFile
+    private val fileLength: Long
     private var nextChunkIndex = 0L
     private var currentChunk: ByteArray? = null
     private var currentChunkPos = 0
@@ -56,7 +71,25 @@ internal class SkeinAttachmentInputStream(
     private var closed = false
 
     init {
-        raf.seek(SkatFormat.HEADER_SIZE.toLong())
+        var copiedKey: ByteArray? = null
+        var copiedHeader: ByteArray? = null
+        var openedRaf: RandomAccessFile? = null
+        try {
+            copiedKey = copyKey(fileKey)
+            copiedHeader = SkatFormat.staticHeaderOf(header)
+            openedRaf = openFile(file)
+            val length = openedRaf.length()
+            openedRaf.seek(SkatFormat.HEADER_SIZE.toLong())
+            keyBytes = copiedKey
+            staticHeader = copiedHeader
+            raf = openedRaf
+            fileLength = length
+        } catch (t: Throwable) {
+            runCatching { openedRaf?.close() }
+            copiedKey?.fill(0)
+            copiedHeader?.fill(0)
+            throw t
+        }
     }
 
     /** Reads into [dest] until it is full or the file is exhausted; returns the number of bytes actually read. */
@@ -151,7 +184,10 @@ internal class SkeinAttachmentInputStream(
         val n = minOf(available, len)
         System.arraycopy(chunk, currentChunkPos, b, off, n)
         currentChunkPos += n
-        if (currentChunkPos >= chunk.size) currentChunk = null
+        if (currentChunkPos >= chunk.size) {
+            chunk.fill(0)
+            currentChunk = null
+        }
         return n
     }
 

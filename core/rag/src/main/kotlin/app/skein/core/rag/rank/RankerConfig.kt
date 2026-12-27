@@ -69,7 +69,9 @@ public data class RankerConfig(
     init {
         require(recallWeight >= 0.0 && recallWeight.isFinite()) { "recallWeight must be finite and >= 0" }
         require(pprWeight >= 0.0 && pprWeight.isFinite()) { "pprWeight must be finite and >= 0" }
-        require(recallWeight + pprWeight > 0.0) { "recallWeight + pprWeight must be > 0" }
+        require(recallWeight + pprWeight > 0.0 && (recallWeight + pprWeight).isFinite()) {
+            "recallWeight + pprWeight must be finite and > 0"
+        }
         require(rrfK >= 0.0 && rrfK.isFinite()) { "rrfK must be finite and >= 0" }
         require(damping >= 0.0 && damping < 1.0) { "damping must be in [0, 1), was $damping" }
         require(maxIterations >= 1) { "maxIterations must be >= 1, was $maxIterations" }

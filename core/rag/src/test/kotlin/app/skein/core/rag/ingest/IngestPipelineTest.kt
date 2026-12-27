@@ -7,15 +7,19 @@
 package app.skein.core.rag.ingest
 
 import app.skein.core.model.Capability
+import app.skein.core.model.ChunkId
 import app.skein.core.model.DocId
 import app.skein.core.model.Document
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.EdgeKind
 import app.skein.core.model.EmbedderService
+import app.skein.core.model.IndexStore
 import app.skein.core.model.IngestItem
 import app.skein.core.model.Model
 import app.skein.core.model.ModelFormat
+import app.skein.core.model.NewChunk
 import app.skein.core.model.NewDocument
+import app.skein.core.model.RevisionHash
 import app.skein.core.model.VaultRepository
 import app.skein.core.rag.chunk.Chunker
 import app.skein.core.rag.tokenizers.ApproximateTokenizer
@@ -195,6 +199,54 @@ class IngestPipelineTest {
             assertThat(warnings).containsExactly(
                 "ingest: vector step failed with IllegalStateException; vectors left pending",
             )
+        }
+
+    @Test
+    fun `document deleted before replaceChunks skips links, entities and vectors cleanly without warning`() =
+        runTest {
+            val h = Harness()
+            val doc = h.note("Disappearing", "Body text with [[Target]] and entity content.")
+            val deletedRaceIndex =
+                object : IndexStore by h.index {
+                    override suspend fun replaceChunks(
+                        docId: DocId,
+                        chunks: List<NewChunk>,
+                        embedderId: String,
+                        embedderVersion: Int,
+                        revisionHash: RevisionHash?,
+                    ): List<ChunkId> = emptyList()
+                }
+            var linkCalls = 0
+            var entityCalls = 0
+            var embedCalls = 0
+            val delegate = loadedEmbedder()
+            val embedder =
+                object : EmbedderService by delegate {
+                    override suspend fun embedDocuments(texts: List<String>): List<ByteArray> {
+                        embedCalls++
+                        return delegate.embedDocuments(texts)
+                    }
+                }
+            val warnings = mutableListOf<String>()
+            val pipeline =
+                IngestPipeline(
+                    repository = h.repository,
+                    chunker = Chunker(ApproximateTokenizer),
+                    steps = IngestSteps(deletedRaceIndex, embedder, warn = { warnings += it }),
+                    links = { linkCalls++ },
+                    entities = { entityCalls++ },
+                    warn = { warnings += it },
+                )
+
+            val item = h.repository.peekIngestQueue().single { it.docId == doc.id }
+            val result = pipeline.ingest(item)
+
+            assertThat(result).isEqualTo(DocumentResult.Skipped)
+            assertThat(linkCalls).isEqualTo(0)
+            assertThat(entityCalls).isEqualTo(0)
+            assertThat(embedCalls).isEqualTo(0)
+            assertThat(warnings).isEmpty()
+            assertThat(h.repository.completeCalls).contains(doc.id to item.queuedAt)
         }
 
     // ---- cancellation checkpoints ------------------------------------------------

@@ -84,7 +84,7 @@ internal class EmbedderEndpoint(
                 val texts = EmbedderTransport.texts(req.texts, req.inputFd, cancellation)
                 withBackend(req.sessionEpoch) { backend ->
                     val flat = backend.embed(texts, req.isQuery, cancellation)
-                    if (flat.size != texts.size * 256) {
+                    if (!isValidEmbeddingBatch(flat, texts.size)) {
                         flat.fill(0)
                         throw EmbedderModelException(ErrorCode.INVALID_MODEL)
                     }
@@ -116,7 +116,13 @@ internal class EmbedderEndpoint(
                             cancellation,
                             1,
                         ).single()
-                withBackend(req.sessionEpoch) { it.extractEntities(text, req.labels, cancellation) }
+                withBackend(req.sessionEpoch) { backend ->
+                    val spans = backend.extractEntities(text, req.labels, cancellation)
+                    if (spans.any { !isValidEntitySpan(it, text) }) {
+                        throw EmbedderModelException(ErrorCode.INVALID_MODEL)
+                    }
+                    spans
+                }
             }
         }
 
@@ -273,6 +279,44 @@ internal class EmbedderEndpoint(
         }
     }
 
+    private fun isValidEntitySpan(
+        span: EntitySpanParcel,
+        text: String,
+    ): Boolean =
+        span.score.isFinite() &&
+            span.start >= 0 &&
+            span.end >= span.start &&
+            span.end <= text.length &&
+            !splitsSurrogatePair(text, span.start) &&
+            !splitsSurrogatePair(text, span.end)
+
+    private fun splitsSurrogatePair(
+        text: String,
+        index: Int,
+    ): Boolean =
+        index > 0 &&
+            index < text.length &&
+            Character.isHighSurrogate(text[index - 1]) &&
+            Character.isLowSurrogate(text[index])
+
+    private fun isValidEmbeddingBatch(
+        flat: ByteArray,
+        textCount: Int,
+    ): Boolean {
+        if (flat.size != textCount * EMBEDDING_DIMENSIONS) return false
+        for (i in 0 until textCount) {
+            val offset = i * EMBEDDING_DIMENSIONS
+            var nonZero = false
+            for (d in 0 until EMBEDDING_DIMENSIONS) {
+                val value = flat[offset + d]
+                if (value == Byte.MIN_VALUE) return false
+                if (value != 0.toByte()) nonZero = true
+            }
+            if (!nonZero) return false
+        }
+        return true
+    }
+
     private fun <T> call(action: () -> T): T =
         try {
             action()
@@ -294,4 +338,8 @@ internal class EmbedderEndpoint(
             is OutOfMemoryError -> ErrorCode.OOM
             else -> ErrorCode.INTERNAL
         }
+
+    private companion object {
+        const val EMBEDDING_DIMENSIONS: Int = 256
+    }
 }

@@ -265,4 +265,67 @@ class MigratorTest {
     fun `migrationWitness returns null for SQL with no recognized DDL form`() {
         assertThat(migrationWitness("-- just a comment, no statements\n")).isNull()
     }
+
+    @Test
+    fun `migrationWitness handles IF NOT EXISTS, IF EXISTS, and quoted identifiers`() {
+        assertThat(
+            migrationWitness("CREATE TABLE IF NOT EXISTS widgets (id INTEGER PRIMARY KEY);--;"),
+        ).isEqualTo(Witness.TableExists("widgets"))
+        assertThat(
+            migrationWitness("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(body);--;"),
+        ).isEqualTo(Witness.TableExists("docs_fts"))
+        assertThat(
+            migrationWitness("DROP TABLE IF EXISTS legacy_keys;--;"),
+        ).isEqualTo(Witness.TableAbsent("legacy_keys"))
+        assertThat(
+            migrationWitness("""CREATE TABLE "quoted_notes" (id TEXT PRIMARY KEY);--;"""),
+        ).isEqualTo(Witness.TableExists("quoted_notes"))
+        assertThat(
+            migrationWitness("""ALTER TABLE "documents" ADD COLUMN "etag" TEXT;--;"""),
+        ).isEqualTo(Witness.ColumnExists("documents", "etag"))
+    }
+
+    @Test
+    fun `migrationWitness handles bracket identifiers, schema qualifiers, hyphenated quotes, and block comments`() {
+        assertThat(
+            migrationWitness("CREATE TABLE IF NOT EXISTS [things](id INT);"),
+        ).isEqualTo(Witness.TableExists("things"))
+        assertThat(
+            migrationWitness("DROP TABLE IF EXISTS main.legacy;"),
+        ).isEqualTo(Witness.TableAbsent("legacy"))
+        assertThat(
+            migrationWitness("""CREATE TABLE "foo-bar"(id INT);"""),
+        ).isEqualTo(Witness.TableExists("foo-bar"))
+        assertThat(
+            migrationWitness("/* CREATE TABLE dummy */ CREATE TABLE actual(id INT);"),
+        ).isEqualTo(Witness.TableExists("actual"))
+    }
+
+    @Test
+    fun `migrationWitness supports escaped quotes, backticks, string-literal comments, and rejects partial matches`() {
+        assertThat(
+            migrationWitness("""CREATE TABLE "foo""bar"(id INT);"""),
+        ).isEqualTo(Witness.TableExists("""foo"bar"""))
+        assertThat(
+            migrationWitness("CREATE TABLE `foo-bar`(id INT);"),
+        ).isEqualTo(Witness.TableExists("foo-bar"))
+        assertThat(
+            migrationWitness("CREATE TABLE `a``b`(id INT);"),
+        ).isEqualTo(Witness.TableExists("a`b"))
+        assertThat(
+            migrationWitness("""ALTER TABLE main."foo-bar" ADD COLUMN [col-1] TEXT DEFAULT '/* not a comment */';"""),
+        ).isEqualTo(Witness.ColumnExists("foo-bar", "col-1"))
+        assertThat(
+            migrationWitness("CREATE TABLE foo-bar(id INT);"),
+        ).isNull()
+        assertThat(
+            migrationWitness("""CREATE TABLE "unterminated(id INT);"""),
+        ).isNull()
+        assertThat(
+            migrationWitness("CREATE TABLE IF NOT EXISTS (id INT);"),
+        ).isNull()
+        assertThat(
+            migrationWitness("DROP TABLE IF EXISTS main.a.b;"),
+        ).isNull()
+    }
 }

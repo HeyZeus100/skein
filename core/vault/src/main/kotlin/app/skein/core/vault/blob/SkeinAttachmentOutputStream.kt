@@ -53,9 +53,14 @@ internal class SkeinAttachmentOutputStream(
     init {
         val header = SkatFormat.buildHeader(saltBytes, totalPlaintextBytes = 0L)
         staticHeader = SkatFormat.staticHeaderOf(header)
-        raf.setLength(0)
-        raf.seek(0)
-        raf.write(header)
+        try {
+            raf.setLength(0)
+            raf.seek(0)
+            raf.write(header)
+        } catch (t: Throwable) {
+            zeroSensitiveBuffers()
+            throw t
+        }
     }
 
     override fun write(b: Int) {
@@ -125,11 +130,22 @@ internal class SkeinAttachmentOutputStream(
             SkatFormat.writeLongLe(totalPlaintextBytes, total, 0)
             raf.write(total)
         } finally {
-            keyBytes.fill(0)
-            saltBytes.fill(0)
-            staticHeader.fill(0)
-            chunkBuffer.fill(0)
+            zeroSensitiveBuffers()
         }
+    }
+
+    /** Wipes sensitive buffers on an aborted write without emitting a final chunk. */
+    internal fun abort() {
+        if (closed) return
+        closed = true
+        zeroSensitiveBuffers()
+    }
+
+    private fun zeroSensitiveBuffers() {
+        keyBytes.fill(0)
+        saltBytes.fill(0)
+        staticHeader.fill(0)
+        chunkBuffer.fill(0)
     }
 
     /**

@@ -224,4 +224,107 @@ class ScoreFusionTest {
         assertThat(b.keys.toList()).isEqualTo(a.keys.toList())
         for (chunkId in a.keys) assertThat(b.getValue(chunkId)).isEqualTo(a.getValue(chunkId))
     }
+
+    @Test
+    fun `personalization ignores non-finite and non-positive recall scores`() {
+        val personalization =
+            ScoreFusion().personalization(
+                fusedRecall =
+                    linkedMapOf(
+                        1L to Double.NaN,
+                        2L to Double.POSITIVE_INFINITY,
+                        3L to -5.0,
+                        4L to 3.0,
+                        5L to 1.0,
+                    ),
+                docByChunk =
+                    mapOf(
+                        1L to "doc-bad-nan",
+                        2L to "doc-bad-inf",
+                        3L to "doc-bad-neg",
+                        4L to "doc-good-a",
+                        5L to "doc-good-b",
+                    ),
+            )
+
+        assertThat(personalization).isNotEmpty()
+        for ((_, weight) in personalization) {
+            assertThat(weight.isFinite()).isTrue()
+            assertThat(weight).isAtLeast(0.0)
+            assertThat(weight).isAtMost(1.0)
+        }
+        assertThat(personalization.values.sum()).isWithin(1e-12).of(1.0)
+        assertThat(personalization.getValue("doc-good-a")).isWithin(1e-12).of(0.75)
+        assertThat(personalization.getValue("doc-good-b")).isWithin(1e-12).of(0.25)
+    }
+
+    @Test
+    fun `combine never promotes NaN or Infinity above valid chunks and stays within 0 to 1`() {
+        val ranked =
+            ScoreFusion().combine(
+                fusedRecall =
+                    linkedMapOf(
+                        1L to Double.NaN,
+                        2L to Double.POSITIVE_INFINITY,
+                        3L to -2.0,
+                        4L to 2.0,
+                        5L to 1.0,
+                    ),
+                docByChunk =
+                    mapOf(
+                        1L to "d1",
+                        2L to "d2",
+                        3L to "d3",
+                        4L to "d4",
+                        5L to "d5",
+                    ),
+                ppr =
+                    mapOf(
+                        "d1" to Double.NaN,
+                        "d2" to Double.POSITIVE_INFINITY,
+                        "d3" to -1.0,
+                        "d4" to 0.8,
+                        "d5" to 0.4,
+                    ),
+                k = 5,
+            )
+
+        assertThat(ranked).hasSize(5)
+        for (scored in ranked) {
+            assertThat(scored.score.isFinite()).isTrue()
+            assertThat(scored.score).isAtLeast(0.0)
+            assertThat(scored.score).isAtMost(1.0)
+        }
+        assertThat(ranked.take(2).map { it.chunkId }).containsExactly(4L, 5L).inOrder()
+        assertThat(ranked.first().score).isWithin(1e-12).of(1.0)
+    }
+
+    @Test
+    fun `personalization rescales Double MAX_VALUE scores before per-document aggregation`() {
+        val personalization =
+            ScoreFusion().personalization(
+                fusedRecall =
+                    linkedMapOf(
+                        1L to Double.MAX_VALUE,
+                        2L to Double.MAX_VALUE,
+                        3L to Double.MAX_VALUE,
+                    ),
+                docByChunk = mapOf(1L to "a", 2L to "a", 3L to "b"),
+            )
+
+        assertThat(personalization.keys).containsExactly("a", "b").inOrder()
+        assertThat(personalization.getValue("a")).isWithin(1e-12).of(2.0 / 3.0)
+        assertThat(personalization.getValue("b")).isWithin(1e-12).of(1.0 / 3.0)
+        assertThat(personalization.values.sum()).isWithin(1e-12).of(1.0)
+    }
+
+    @Test
+    fun `RankerConfig rejects finite weights whose sum overflows to Infinity`() {
+        val error =
+            runCatching {
+                RankerConfig(recallWeight = Double.MAX_VALUE, pprWeight = Double.MAX_VALUE)
+            }.exceptionOrNull()
+
+        assertThat(error).isInstanceOf(IllegalArgumentException::class.java)
+    }
 }

@@ -85,22 +85,47 @@ internal class EmbedderRequestWorker(
                                         action(ticket.cancellation)
                                     }
                                 try {
-                                    closeInput()
+                                    try {
+                                        closeInput()
+                                    } catch (failure: Throwable) {
+                                        outcome.onSuccess(discardResult)
+                                        outcome = Result.failure(failure)
+                                    }
+                                    ticket.thread.set(null)
+                                    Thread.interrupted()
+                                    var undelivered: Result<T>? = null
+                                    synchronized(lock) {
+                                        outcome.fold(
+                                            onSuccess = { value ->
+                                                if (!ticket.cancellation.isCancelled() &&
+                                                    ticket.reply.complete(value)
+                                                ) {
+                                                    ticket.workerFinished = true
+                                                    release(ticket)
+                                                } else {
+                                                    undelivered = Result.success(value)
+                                                }
+                                            },
+                                            onFailure = { failure ->
+                                                ticket.reply.completeExceptionally(failure)
+                                                ticket.workerFinished = true
+                                                release(ticket)
+                                            },
+                                        )
+                                    }
+                                    undelivered?.onSuccess(discardResult)
                                 } catch (failure: Throwable) {
-                                    outcome.onSuccess(discardResult)
-                                    outcome = Result.failure(failure)
+                                    ticket.reply.completeExceptionally(failure)
                                 } finally {
                                     ticket.thread.set(null)
                                     Thread.interrupted()
                                     synchronized(lock) {
-                                        ticket.workerFinished = true
-                                        release(ticket)
+                                        if (!ticket.workerFinished) {
+                                            ticket.workerFinished = true
+                                            release(ticket)
+                                        }
                                     }
                                 }
-                                outcome.fold(
-                                    onSuccess = { if (!ticket.reply.complete(it)) discardResult(it) },
-                                    onFailure = { ticket.reply.completeExceptionally(it) },
-                                )
                             }
                         } catch (failure: Throwable) {
                             active = null

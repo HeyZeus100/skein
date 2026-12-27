@@ -116,15 +116,15 @@ public class PersonalizedPageRank(
             var dangling = 0.0
             for (u in 0 until n) {
                 val mass = current[u]
-                val outWeight = graph.outWeight[u]
-                if (outWeight == 0.0) {
+                val from = graph.offsets[u]
+                val to = graph.offsets[u + 1]
+                if (from == to) {
                     dangling += mass
                     continue
                 }
                 if (mass == 0.0) continue
-                val share = mass / outWeight
-                for (e in graph.offsets[u] until graph.offsets[u + 1]) {
-                    next[graph.targets[e]] += share * graph.weights[e]
+                for (e in from until to) {
+                    next[graph.targets[e]] += mass * graph.weights[e]
                 }
             }
 
@@ -176,6 +176,7 @@ public class PersonalizedPageRank(
         val degree = IntArray(n)
         var kept = 0
         for (edge in edges) {
+            if (!edge.weight.isFinite() || edge.weight <= 0.0) continue
             val u = indexOf[edge.srcId] ?: continue
             val v = indexOf[edge.dstId] ?: continue
             if (u == v) continue
@@ -190,6 +191,7 @@ public class PersonalizedPageRank(
         val weights = DoubleArray(kept * 2)
         val cursor = offsets.copyOf(n)
         for (edge in edges) {
+            if (!edge.weight.isFinite() || edge.weight <= 0.0) continue
             val u = indexOf[edge.srcId] ?: continue
             val v = indexOf[edge.dstId] ?: continue
             if (u == v) continue
@@ -207,13 +209,28 @@ public class PersonalizedPageRank(
             sortSliceByTarget(targets, weights, offsets[u], offsets[u + 1])
         }
 
-        val outWeight = DoubleArray(n)
+        // Normalize each node's outgoing weights into transition probabilities
+        // before power iteration, rescaling by maxWeight first so both
+        // Double.MAX_VALUE sums and Double.MIN_VALUE weights stay finite.
         for (u in 0 until n) {
+            val from = offsets[u]
+            val to = offsets[u + 1]
+            if (from == to) continue
+            var maxWeight = 0.0
+            for (e in from until to) {
+                if (weights[e] > maxWeight) maxWeight = weights[e]
+            }
             var total = 0.0
-            for (e in offsets[u] until offsets[u + 1]) total += weights[e]
-            outWeight[u] = total
+            for (e in from until to) {
+                val scaled = weights[e] / maxWeight
+                weights[e] = scaled
+                total += scaled
+            }
+            for (e in from until to) {
+                weights[e] /= total
+            }
         }
-        return Csr(offsets, targets, weights, outWeight)
+        return Csr(offsets, targets, weights)
     }
 
     /**
@@ -249,26 +266,31 @@ public class PersonalizedPageRank(
     ): DoubleArray {
         val n = nodes.size
         val p = DoubleArray(n)
-        var total = 0.0
+        var maxValue = 0.0
         for (i in 0 until n) {
             val raw = personalization[nodes[i]] ?: 0.0
             val value = if (raw.isFinite() && raw > 0.0) raw else 0.0
             p[i] = value
-            total += value
+            if (value > maxValue) maxValue = value
         }
-        if (total <= 0.0) {
+        if (maxValue <= 0.0) {
             java.util.Arrays.fill(p, 1.0 / n)
             return p
+        }
+        var total = 0.0
+        for (i in 0 until n) {
+            val scaled = p[i] / maxValue
+            p[i] = scaled
+            total += scaled
         }
         for (i in 0 until n) p[i] /= total
         return p
     }
 
-    /** Flat adjacency: `targets`/`weights` sliced by `offsets`, plus each node's total incident weight. */
+    /** Flat adjacency: `targets`/`weights` (normalized transition probabilities) sliced by `offsets`. */
     private class Csr(
         val offsets: IntArray,
         val targets: IntArray,
         val weights: DoubleArray,
-        val outWeight: DoubleArray,
     )
 }

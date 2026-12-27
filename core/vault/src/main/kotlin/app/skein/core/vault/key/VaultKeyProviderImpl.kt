@@ -223,7 +223,9 @@ public class VaultKeyProviderImpl internal constructor(
                 when (val attempt = wrapUnder(VaultKeyProvider.Factor.BIOMETRIC, newMaster, auth)) {
                     is WrapAttempt.Wrapped -> attempt.wrap
                     WrapAttempt.UserCancelled -> {
-                        cleanupOnSetupFail()
+                        if (!cleanupOnSetupFail()) {
+                            return SetupResult.Failed("failed to clean up Layer-0 Keystore entries")
+                        }
                         return SetupResult.UserCancelled
                     }
                     is WrapAttempt.Rejected -> {
@@ -243,7 +245,9 @@ public class VaultKeyProviderImpl internal constructor(
                 when (val attempt = wrapUnder(VaultKeyProvider.Factor.DEVICE_CREDENTIAL, newMaster, auth)) {
                     is WrapAttempt.Wrapped -> attempt.wrap
                     WrapAttempt.UserCancelled -> {
-                        cleanupOnSetupFail()
+                        if (!cleanupOnSetupFail()) {
+                            return SetupResult.Failed("failed to clean up Layer-0 Keystore entries")
+                        }
                         return SetupResult.UserCancelled
                     }
                     is WrapAttempt.Rejected -> {
@@ -505,23 +509,44 @@ public class VaultKeyProviderImpl internal constructor(
                 ALIAS_BIOMETRIC to VaultKeyProvider.Factor.BIOMETRIC,
                 ALIAS_CREDENTIAL to VaultKeyProvider.Factor.DEVICE_CREDENTIAL,
             )
-        var strongBox = strongBoxAvailable
-        aliases.forEach { (alias, factor) ->
-            keystore.deleteEntry(alias)
+
+        fun createAll(requireStrongBox: Boolean) {
+            aliases.forEach { (alias, factor) ->
+                keystore.deleteEntry(alias)
+                keystore.createKey(alias, factor, requireStrongBox = requireStrongBox)
+            }
+        }
+
+        if (strongBoxAvailable) {
             try {
-                keystore.createKey(alias, factor, requireStrongBox = strongBox)
+                createAll(requireStrongBox = true)
+                return true
             } catch (_: StrongBoxUnavailableException) {
-                strongBox = false
-                keystore.createKey(alias, factor, requireStrongBox = false)
+                if (!cleanupOnSetupFail()) return null
             } catch (_: Throwable) {
+                cleanupOnSetupFail()
                 return null
             }
         }
-        return strongBox
+        return try {
+            createAll(requireStrongBox = false)
+            false
+        } catch (_: Throwable) {
+            cleanupOnSetupFail()
+            null
+        }
     }
 
-    private fun cleanupOnSetupFail() {
-        listOf(ALIAS_BIOMETRIC, ALIAS_CREDENTIAL).forEach(keystore::deleteEntry)
+    private fun cleanupOnSetupFail(): Boolean {
+        var allDeleted = true
+        for (alias in listOf(ALIAS_BIOMETRIC, ALIAS_CREDENTIAL)) {
+            try {
+                keystore.deleteEntry(alias)
+            } catch (_: Throwable) {
+                allDeleted = false
+            }
+        }
+        return allDeleted
     }
 
     /**

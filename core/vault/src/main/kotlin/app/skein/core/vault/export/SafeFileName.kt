@@ -6,6 +6,8 @@
 
 package app.skein.core.vault.export
 
+import java.util.Locale
+
 /**
  * Turns an arbitrary document `title` into a filesystem/zip-entry-safe
  * base name, and disambiguates repeated base names with a `" (2)"`,
@@ -14,18 +16,19 @@ package app.skein.core.vault.export
  */
 public object SafeFileName {
     /**
-     * Strips path separators (`/`, `\`) and control characters entirely,
-     * and collapses any run of one or more non-ASCII characters into a
-     * single `_`. Leading/trailing whitespace left behind by stripped
-     * characters is trimmed. Falls back to `"untitled"` when nothing
-     * survives (e.g. a title that was only path separators/control chars).
+     * Strips path separators (`/`, `\`), colons (`:`), and control characters
+     * entirely, and collapses any run of one or more non-ASCII characters into
+     * a single `_`. Leading/trailing whitespace and trailing dots are trimmed,
+     * dot-only names fall back to `"untitled"`, and Windows reserved device
+     * names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`,
+     * case-insensitive, bare or with extensions) are prefixed with `_`.
      */
     public fun sanitize(title: String): String {
         val out = StringBuilder(title.length)
         var pendingUnderscore = false
         for (ch in title) {
             when {
-                ch == '/' || ch == '\\' || Character.isISOControl(ch) -> {
+                ch == '/' || ch == '\\' || ch == ':' || Character.isISOControl(ch) -> {
                     pendingUnderscore = false
                 }
                 ch.code > MAX_ASCII_CODE -> {
@@ -40,8 +43,10 @@ public object SafeFileName {
                 }
             }
         }
-        val trimmed = out.toString().trim()
-        return trimmed.ifEmpty { DEFAULT_NAME }
+        val cleaned = out.toString().trim().trimEnd { it == '.' || it.isWhitespace() }
+        if (cleaned.isEmpty() || cleaned.all { it == '.' }) return DEFAULT_NAME
+        val baseStem = cleaned.substringBefore('.').trimEnd().uppercase(Locale.ROOT)
+        return if (baseStem in WINDOWS_RESERVED_NAMES) "_$cleaned" else cleaned
     }
 
     /**
@@ -69,4 +74,29 @@ public object SafeFileName {
 
     private const val MAX_ASCII_CODE: Int = 127
     private const val DEFAULT_NAME: String = "untitled"
+    private val WINDOWS_RESERVED_NAMES: Set<String> =
+        setOf(
+            "CON",
+            "PRN",
+            "AUX",
+            "NUL",
+            "COM1",
+            "COM2",
+            "COM3",
+            "COM4",
+            "COM5",
+            "COM6",
+            "COM7",
+            "COM8",
+            "COM9",
+            "LPT1",
+            "LPT2",
+            "LPT3",
+            "LPT4",
+            "LPT5",
+            "LPT6",
+            "LPT7",
+            "LPT8",
+            "LPT9",
+        )
 }

@@ -261,6 +261,15 @@ public class IngestPipeline(
                 return mandatoryStepFailed(item, "lexical", t)
             }
 
+        if (chunks.isNotEmpty() && chunkIds.isEmpty()) {
+            // The document disappeared before replaceChunks committed
+            // (OBJECT_LIFECYCLE_SPEC.md §3.3 race rule 1). Skip link, entity
+            // and vector writes rather than mismatching empty chunkIds against
+            // non-empty chunks.
+            repository.completeIngest(document.id, item.queuedAt)
+            return DocumentResult.Skipped
+        }
+
         checkpoint()
         try {
             links.link(document)
