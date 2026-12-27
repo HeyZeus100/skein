@@ -20,11 +20,16 @@ package app.skein.core.vault.blob
 
 import app.skein.testing.TempDirRule
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.SecureRandom
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import javax.crypto.AEADBadTagException
 import kotlin.random.Random
 
@@ -395,6 +400,93 @@ class FileAttachmentStoreTest {
             input.close()
 
             assertThat(input.sensitiveBuffersAreZeroed()).isTrue()
+        }
+
+    @Test
+    fun `concurrent writes to the same id never silently overwrite the committed attachment`() =
+        runTest {
+            val store = newStore()
+            val id = "doc-concurrent-write-once"
+            val payloadA = ByteArray(4096) { 0x1A }
+            val payloadB = ByteArray(4096) { 0x2B }
+            val barrier = CyclicBarrier(2)
+
+            val first =
+                async(Dispatchers.IO) {
+                    runCatching {
+                        store.write(id) { out ->
+                            out.write(payloadA)
+                            barrier.await(5, TimeUnit.SECONDS)
+                        }
+                    }
+                }
+            val second =
+                async(Dispatchers.IO) {
+                    runCatching {
+                        store.write(id) { out ->
+                            out.write(payloadB)
+                            barrier.await(5, TimeUnit.SECONDS)
+                        }
+                    }
+                }
+
+            val outcomes = listOf(first.await(), second.await())
+            val successes = outcomes.filter { it.isSuccess }
+            val failures = outcomes.mapNotNull { it.exceptionOrNull() }
+
+            assertThat(successes).hasSize(1)
+            assertThat(failures).hasSize(1)
+            assertThat(failures.single()).isInstanceOf(AttachmentException.AlreadyExists::class.java)
+
+            val stored = store.open(id).use { it.readBytes() }
+            val winnerPayload = if (outcomes[0].isSuccess) payloadA else payloadB
+            assertThat(stored).isEqualTo(winnerPayload)
+        }
+
+    @Test
+    fun `a failing write callback still zeroes the output stream's key, salt and plaintext buffers`() =
+        runTest {
+            val store = newStore()
+            var captured: SkeinAttachmentOutputStream? = null
+
+            assertThrows<IOException> {
+                store.write("doc-write-fail-zeroize") { out ->
+                    captured = out as SkeinAttachmentOutputStream
+                    out.write(randomBytes(4096))
+                    throw IOException("simulated producer failure")
+                }
+            }
+
+            assertThat(requireNotNull(captured).sensitiveBuffersAreZeroed()).isTrue()
+        }
+
+    @Test
+    fun `the reader zeroes each consumed plaintext chunk buffer before discarding it`() =
+        runTest {
+            val store = newStore()
+            val id = "doc-multi-chunk-zeroize"
+            store.write(id) { out -> out.write(randomBytes(SkatFormat.CHUNK_SIZE + 64)) }
+
+            val currentChunkField =
+                SkeinAttachmentInputStream::class.java
+                    .getDeclaredField("currentChunk")
+                    .apply { isAccessible = true }
+
+            (store.open(id) as SkeinAttachmentInputStream).use { input ->
+                val almostChunk = ByteArray(SkatFormat.CHUNK_SIZE - 1)
+                var read = 0
+                while (read < almostChunk.size) {
+                    val n = input.read(almostChunk, read, almostChunk.size - read)
+                    check(n > 0)
+                    read += n
+                }
+                val chunk0Buffer = requireNotNull(currentChunkField.get(input) as ByteArray?)
+                assertThat(chunk0Buffer.any { it != 0.toByte() }).isTrue()
+
+                // Consume the final byte of chunk 0: the stream must wipe chunk0Buffer before dropping it.
+                assertThat(input.read()).isAtLeast(0)
+                assertThat(chunk0Buffer.all { it == 0.toByte() }).isTrue()
+            }
         }
 
     // ---- helpers ----

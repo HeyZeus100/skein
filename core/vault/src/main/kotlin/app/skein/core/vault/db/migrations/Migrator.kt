@@ -544,10 +544,14 @@ public fun latestMigrationVersion(
 
 private val LATEST_VERSION_FILE_NAME_REGEX = Regex("""(\d+)_[^/]+\.sql""")
 
-private val CREATE_TABLE_REGEX = Regex("""(?i)\bCREATE\s+TABLE\s+(\w+)""")
-private val CREATE_VIRTUAL_TABLE_REGEX = Regex("""(?i)\bCREATE\s+VIRTUAL\s+TABLE\s+(\w+)""")
-private val ALTER_ADD_COLUMN_REGEX = Regex("""(?i)\bALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)""")
-private val DROP_TABLE_REGEX = Regex("""(?i)\bDROP\s+TABLE\s+(\w+)""")
+private val CREATE_TABLE_REGEX =
+    Regex("""(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
+private val CREATE_VIRTUAL_TABLE_REGEX =
+    Regex("""(?i)\bCREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
+private val ALTER_ADD_COLUMN_REGEX =
+    Regex("""(?i)\bALTER\s+TABLE\s+["`]?(\w+)["`]?\s+ADD\s+COLUMN\s+["`]?(\w+)["`]?""")
+private val DROP_TABLE_REGEX =
+    Regex("""(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
 
 /**
  * Thrown when the migration manifest (`migrations/INDEX.txt`) or a file

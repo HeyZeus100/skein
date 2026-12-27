@@ -262,4 +262,22 @@ public class VaultZipImportTest {
             assertWithMessage(name).that(VaultZipImporter.isSafeEntryName(name)).isTrue()
         }
     }
+
+    @Test
+    public fun `export then import preserves notes whose titles contain colons or dot segments`() =
+        runTest {
+            val source = InMemoryVaultRepository()
+            val meeting = source.createDocument(NewDocument(DocumentKind.NOTE, "Meeting: Q4 Review", "Action items."))
+            val dots = source.createDocument(NewDocument(DocumentKind.NOTE, "..", "Ellipsis note."))
+            val archive = export(source)
+
+            val target = InMemoryVaultRepository()
+            val result = ImportServiceImpl(target).importVaultZip(ByteArrayInputStream(archive))
+
+            assertThat(result).isEqualTo(VaultZipImportResult(imported = 2, skipped = 0, truncated = false))
+            assertThat(target.getDocument(meeting.id)?.title).isEqualTo("Meeting: Q4 Review")
+            assertThat(target.getDocument(meeting.id)?.bodyMd).isEqualTo("Action items.")
+            assertThat(target.getDocument(dots.id)?.title).isEqualTo("..")
+            assertThat(target.getDocument(dots.id)?.bodyMd).isEqualTo("Ellipsis note.")
+        }
 }

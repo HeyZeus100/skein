@@ -49,6 +49,14 @@ public class SafeFileNameTest {
         assertThat(SafeFileName.sanitize("Weekly Planning Notes")).isEqualTo("Weekly Planning Notes")
     }
 
+    @Test
+    public fun `sanitize strips colons and rejects dot-only directory segments`() {
+        assertThat(SafeFileName.sanitize("Meeting: Q4")).isEqualTo("Meeting Q4")
+        assertThat(SafeFileName.sanitize(".")).isEqualTo("untitled")
+        assertThat(SafeFileName.sanitize("..")).isEqualTo("untitled")
+        assertThat(SafeFileName.sanitize(":::")).isEqualTo("untitled")
+    }
+
     // ---- uniqueName ----
 
     @Test

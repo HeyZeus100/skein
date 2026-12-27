@@ -14,18 +14,18 @@ package app.skein.core.vault.export
  */
 public object SafeFileName {
     /**
-     * Strips path separators (`/`, `\`) and control characters entirely,
-     * and collapses any run of one or more non-ASCII characters into a
-     * single `_`. Leading/trailing whitespace left behind by stripped
-     * characters is trimmed. Falls back to `"untitled"` when nothing
-     * survives (e.g. a title that was only path separators/control chars).
+     * Strips path separators (`/`, `\`), colons (`:`), and control characters
+     * entirely, and collapses any run of one or more non-ASCII characters into
+     * a single `_`. Leading/trailing whitespace left behind by stripped
+     * characters is trimmed. Falls back to `"untitled"` when nothing survives
+     * or only a relative directory segment (`"."` / `".."`) remains.
      */
     public fun sanitize(title: String): String {
         val out = StringBuilder(title.length)
         var pendingUnderscore = false
         for (ch in title) {
             when {
-                ch == '/' || ch == '\\' || Character.isISOControl(ch) -> {
+                ch == '/' || ch == '\\' || ch == ':' || Character.isISOControl(ch) -> {
                     pendingUnderscore = false
                 }
                 ch.code > MAX_ASCII_CODE -> {
@@ -41,7 +41,7 @@ public object SafeFileName {
             }
         }
         val trimmed = out.toString().trim()
-        return trimmed.ifEmpty { DEFAULT_NAME }
+        return if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") DEFAULT_NAME else trimmed
     }
 
     /**

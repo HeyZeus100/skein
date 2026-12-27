@@ -505,19 +505,32 @@ public class VaultKeyProviderImpl internal constructor(
                 ALIAS_BIOMETRIC to VaultKeyProvider.Factor.BIOMETRIC,
                 ALIAS_CREDENTIAL to VaultKeyProvider.Factor.DEVICE_CREDENTIAL,
             )
-        var strongBox = strongBoxAvailable
-        aliases.forEach { (alias, factor) ->
-            keystore.deleteEntry(alias)
+
+        fun createAll(requireStrongBox: Boolean) {
+            aliases.forEach { (alias, factor) ->
+                keystore.deleteEntry(alias)
+                keystore.createKey(alias, factor, requireStrongBox = requireStrongBox)
+            }
+        }
+
+        if (strongBoxAvailable) {
             try {
-                keystore.createKey(alias, factor, requireStrongBox = strongBox)
+                createAll(requireStrongBox = true)
+                return true
             } catch (_: StrongBoxUnavailableException) {
-                strongBox = false
-                keystore.createKey(alias, factor, requireStrongBox = false)
+                cleanupOnSetupFail()
             } catch (_: Throwable) {
+                cleanupOnSetupFail()
                 return null
             }
         }
-        return strongBox
+        return try {
+            createAll(requireStrongBox = false)
+            false
+        } catch (_: Throwable) {
+            cleanupOnSetupFail()
+            null
+        }
     }
 
     private fun cleanupOnSetupFail() {

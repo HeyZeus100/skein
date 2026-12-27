@@ -175,11 +175,18 @@ public object Frontmatter {
         val parts = mutableListOf<String>()
         val current = StringBuilder()
         var inQuotes = false
-        var i = 0
-        while (i < s.length) {
-            val c = s[i]
+        var escaped = false
+        for (c in s) {
             when {
-                c == '"' && (i == 0 || s[i - 1] != '\\') -> {
+                inQuotes && escaped -> {
+                    current.append(c)
+                    escaped = false
+                }
+                inQuotes && c == '\\' -> {
+                    current.append(c)
+                    escaped = true
+                }
+                c == '"' -> {
                     inQuotes = !inQuotes
                     current.append(c)
                 }
@@ -189,7 +196,6 @@ public object Frontmatter {
                 }
                 else -> current.append(c)
             }
-            i += 1
         }
         parts.add(current.toString())
         return parts

@@ -56,7 +56,14 @@ internal class SkeinAttachmentInputStream(
     private var closed = false
 
     init {
-        raf.seek(SkatFormat.HEADER_SIZE.toLong())
+        try {
+            raf.seek(SkatFormat.HEADER_SIZE.toLong())
+        } catch (t: Throwable) {
+            runCatching { raf.close() }
+            keyBytes.fill(0)
+            staticHeader.fill(0)
+            throw t
+        }
     }
 
     /** Reads into [dest] until it is full or the file is exhausted; returns the number of bytes actually read. */
@@ -151,7 +158,10 @@ internal class SkeinAttachmentInputStream(
         val n = minOf(available, len)
         System.arraycopy(chunk, currentChunkPos, b, off, n)
         currentChunkPos += n
-        if (currentChunkPos >= chunk.size) currentChunk = null
+        if (currentChunkPos >= chunk.size) {
+            chunk.fill(0)
+            currentChunk = null
+        }
         return n
     }
 

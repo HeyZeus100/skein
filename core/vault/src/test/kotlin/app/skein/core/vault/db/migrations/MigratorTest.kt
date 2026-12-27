@@ -265,4 +265,23 @@ class MigratorTest {
     fun `migrationWitness returns null for SQL with no recognized DDL form`() {
         assertThat(migrationWitness("-- just a comment, no statements\n")).isNull()
     }
+
+    @Test
+    fun `migrationWitness handles IF NOT EXISTS, IF EXISTS, and quoted identifiers`() {
+        assertThat(
+            migrationWitness("CREATE TABLE IF NOT EXISTS widgets (id INTEGER PRIMARY KEY);--;"),
+        ).isEqualTo(Witness.TableExists("widgets"))
+        assertThat(
+            migrationWitness("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(body);--;"),
+        ).isEqualTo(Witness.TableExists("docs_fts"))
+        assertThat(
+            migrationWitness("DROP TABLE IF EXISTS legacy_keys;--;"),
+        ).isEqualTo(Witness.TableAbsent("legacy_keys"))
+        assertThat(
+            migrationWitness("""CREATE TABLE "quoted_notes" (id TEXT PRIMARY KEY);--;"""),
+        ).isEqualTo(Witness.TableExists("quoted_notes"))
+        assertThat(
+            migrationWitness("""ALTER TABLE "documents" ADD COLUMN "etag" TEXT;--;"""),
+        ).isEqualTo(Witness.ColumnExists("documents", "etag"))
+    }
 }

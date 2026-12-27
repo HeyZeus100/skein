@@ -534,7 +534,14 @@ public class VaultLifecycle(
                 .lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .toList()
+                .sortedBy { fileName ->
+                    MIGRATION_VERSION_REGEX
+                        .matchEntire(fileName)
+                        ?.groupValues
+                        ?.get(1)
+                        ?.toIntOrNull()
+                        ?: Int.MAX_VALUE
+                }.toList()
 
         val names = mutableSetOf<String>()
         // Object name -> the table it was declared `ON` (indexes/triggers
@@ -628,6 +635,7 @@ public class VaultLifecycle(
         const val TAG = "VaultLifecycle"
         const val DEFAULT_PERSONA_NAME = "Default"
         const val MIGRATIONS_PATH = "migrations"
+        val MIGRATION_VERSION_REGEX = Regex("""(\d+)_[^/]+\.sql""")
         val CREATE_TABLE_REGEX =
             Regex("""(?i)CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
         val CREATE_INDEX_REGEX =

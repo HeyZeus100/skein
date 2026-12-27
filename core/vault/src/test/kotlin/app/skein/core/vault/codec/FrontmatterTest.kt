@@ -167,4 +167,23 @@ public class FrontmatterTest {
 
         assertThat(rendered).contains("tags: [example, fixture]")
     }
+
+    @Test
+    public fun `flow list round-trips quoted items ending with an escaped backslash`() {
+        val original =
+            buildJsonObject {
+                putJsonArray("tags") {
+                    add(JsonPrimitive("a,b\\"))
+                    add(JsonPrimitive("c"))
+                }
+            }
+
+        val rendered = Frontmatter.render(original, "body")
+        val (parsed, body) = Frontmatter.parse(rendered)
+
+        assertThat(body).isEqualTo("body")
+        assertThat(parsed["tags"]).isEqualTo(
+            JsonArray(listOf(JsonPrimitive("a,b\\"), JsonPrimitive("c"))),
+        )
+    }
 }

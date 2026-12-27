@@ -148,6 +148,21 @@ class VaultLifecycleTest {
         }
 
     @Test
+    fun `integrityCheck replays out-of-order manifest entries in numeric version order`() =
+        runTest {
+            val lifecycle =
+                newLifecycleWithMigrations(
+                    File(tempDir.root, "unordered"),
+                    healthyFake(),
+                    "migrations-unordered",
+                )
+
+            lifecycle.create(key(3))
+
+            assertThat(lifecycle.integrityCheck()).isEqualTo(IntegrityResult.Ok)
+        }
+
+    @Test
     fun `create then open then close then open then close round trip`() =
         runTest {
             val lifecycle = newLifecycle(tempDir.root, healthyFake())
