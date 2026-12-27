@@ -2,6 +2,7 @@ package app.skein.feature.chat
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -75,5 +76,44 @@ class AssistantBubbleTest {
                 TextOrMarker.Marker(12345678),
                 TextOrMarker.Text(" end"),
             ).inOrder()
+    }
+
+    @Test
+    fun `spaced single citation markers match CitationFilter and CitationParser semantics`() {
+        val segments =
+            splitOnCitationMarkers(
+                "see [ 1 ] and [1 ] and [ 1] and [ 01 ] and [        1] and [\t1\t] end",
+            )
+
+        assertThat(segments)
+            .containsExactly(
+                TextOrMarker.Text("see "),
+                TextOrMarker.Marker(1, "[ 1 ]"),
+                TextOrMarker.Text(" and "),
+                TextOrMarker.Marker(1, "[1 ]"),
+                TextOrMarker.Text(" and "),
+                TextOrMarker.Marker(1, "[ 1]"),
+                TextOrMarker.Text(" and [ 01 ] and [        1] and [\t1\t] end"),
+            ).inOrder()
+    }
+
+    @Test
+    fun `spaced citation marker renders clickable chip matching CitationParser`() {
+        composeRule.setContent {
+            SkeinTheme {
+                MarkdownWithCitations(
+                    messageId = "msg-spaced",
+                    text = "see [ 1 ] and [ 9 ]",
+                    citations = mapOf(1 to citationOne),
+                    isExcerptExpanded = { false },
+                    onCitationTap = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(assistantTextTestTag("msg-spaced")).assertIsDisplayed()
+        composeRule.onNodeWithTag(assistantTextTestTag("msg-spaced")).assertTextContains("[ 9 ]", substring = true)
+        composeRule.onNodeWithTag(citationChipTestTag(1)).assertIsDisplayed()
+        assertThat(composeRule.onAllNodesWithTag(citationChipTestTag(9)).fetchSemanticsNodes()).isEmpty()
     }
 }

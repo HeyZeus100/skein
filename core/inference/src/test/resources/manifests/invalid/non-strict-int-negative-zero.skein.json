@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "id": "fixture-reject-case",
+  "name": "Reject-case fixture",
+  "format": "gguf",
+  "file": "model.gguf",
+  "sha256": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  "size_bytes": 1024,
+  "context_length": -0,
+  "capabilities": [
+    "text"
+  ],
+  "license": {
+    "spdx": "Apache-2.0"
+  }
+}

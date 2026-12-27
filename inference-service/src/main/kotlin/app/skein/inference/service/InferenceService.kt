@@ -515,10 +515,9 @@ internal class InferenceEngineState(
         val startedAt = SystemClock.elapsedRealtime()
         var sampler = 0L
         val batcher =
-            TokenBatcher(
+            TokenBatcher.withBoundedDelivery(
                 nowNanos = System::nanoTime,
-                inFlightBatches = { callbacks.inFlight },
-                emit = { batch -> send(request, batch) },
+                tryDeliver = { batch -> send(request, batch) },
             )
         try {
             // The model may have been unloaded while spill descriptors were read.
@@ -1152,9 +1151,10 @@ internal class InferenceEngineState(
     private fun send(
         request: ActiveRequest,
         batch: TokenBatch,
-    ) = callbacks.deliver {
-        request.callback.onTokens(request.requestId, batch.pieces, batch.ids, batch.dropped)
-    }
+    ): Boolean =
+        callbacks.deliverTokens(request.requestId, batch) { delivered ->
+            request.callback.onTokens(request.requestId, delivered.pieces, delivered.ids, delivered.dropped)
+        }
 
     private fun fail(
         callback: IInferenceCallback,

@@ -182,8 +182,8 @@ class TokenBatcherTest {
     }
 
     @Test
-    fun `finish reports pending drop count when preflush saturates the last in-flight slot`() {
-        inFlight = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES - 1
+    fun `finish does not exceed in-flight ceiling when all slots remain occupied`() {
+        inFlight = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES
         val batcher =
             TokenBatcher(
                 nowNanos = { now },
@@ -193,18 +193,37 @@ class TokenBatcherTest {
                     inFlight++
                 },
             )
-        val nearFull = "x".repeat(8188)
 
-        batcher.offer(nearFull, 1)
-        batcher.offer("a", 2)
+        repeat(16) { batcher.offer("a", it) }
         batcher.finish()
 
-        assertEquals(2, sent.size)
-        assertEquals(listOf(nearFull), sent[0].pieces.toList())
-        assertEquals(0, sent[0].dropped)
-        assertTrue(sent[1].pieces.isEmpty())
-        assertTrue(sent[1].ids.isEmpty())
-        assertEquals(1, sent[1].dropped)
+        assertTrue(sent.isEmpty())
+        assertEquals(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES, inFlight)
+        assertEquals(16, batcher.droppedPieces)
+    }
+
+    @Test
+    fun `finish reports previously shed pieces once a slot opens under the ceiling`() {
+        inFlight = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES
+        val batcher =
+            TokenBatcher(
+                nowNanos = { now },
+                inFlightBatches = { inFlight },
+                emit = { batch ->
+                    sent += batch
+                    inFlight++
+                },
+            )
+
+        repeat(16) { batcher.offer("a", it) }
+        inFlight = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES - 1
+        batcher.finish()
+
+        assertEquals(1, sent.size)
+        assertTrue(sent.single().pieces.isEmpty())
+        assertTrue(sent.single().ids.isEmpty())
+        assertEquals(16, sent.single().dropped)
+        assertEquals(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES, inFlight)
         assertEquals(0, batcher.droppedPieces)
     }
 
@@ -218,6 +237,53 @@ class TokenBatcherTest {
         assertEquals(1, sent.size)
         assertEquals(listOf("a"), sent.single().pieces.toList())
         assertEquals(0, sent.single().dropped)
+    }
+
+    @Test
+    fun `bounded dispatcher evicts oldest across repeated waves without losing dropped accounting`() {
+        val queue = ArrayDeque<() -> Unit>()
+        val stalledRunner =
+            object : TaskRunner {
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+            }
+        val dispatcher = CallbackDispatcher(stalledRunner)
+        val batcher =
+            TokenBatcher.withBoundedDelivery(nowNanos = { now }) { batch ->
+                dispatcher.deliverTokens(requestId = 7, batch = batch) { delivered -> sent += delivered }
+            }
+
+        // 17 full batches (272 tokens) force evictions of batches that already carry dropped > 0.
+        val totalBatches = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES * 2 + 1
+        val totalTokens = totalBatches * TransportRules.TOKEN_BATCH_MAX_TOKENS
+        repeat(totalTokens) { idx ->
+            batcher.offer("p$idx", idx)
+            assertTrue(dispatcher.inFlight <= TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        }
+        batcher.finish()
+
+        assertEquals(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES, dispatcher.inFlight)
+        assertEquals(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES, queue.size)
+        assertEquals(0, batcher.droppedPieces)
+
+        while (queue.isNotEmpty()) queue.removeFirst().invoke()
+
+        assertEquals(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES, sent.size)
+        val deliveredPieces = sent.sumOf { it.pieces.size }
+        val reportedDropped = sent.sumOf { it.dropped }
+        assertEquals(totalTokens, deliveredPieces + reportedDropped)
+        assertEquals(
+            (totalBatches - TransportRules.MAX_INFLIGHT_TOKEN_BATCHES) * TransportRules.TOKEN_BATCH_MAX_TOKENS,
+            reportedDropped,
+        )
+        assertEquals("p${totalTokens - 1}", sent.last().pieces.last())
     }
 
     // -------------------------------------------------------- backpressure

@@ -49,27 +49,45 @@ internal sealed interface TextOrMarker {
 
     data class Marker(
         val n: Int,
+        val raw: String = "[$n]",
     ) : TextOrMarker
 }
 
-private val MARKER_REGEX = Regex("\\[([0-9]+)]")
-private const val MAX_MARKER_DIGITS = 8
+private val MARKER_REGEX = Regex("\\[( *[0-9]+ *)]")
+private const val MAX_ENTRY_CHARS = 8
+private const val DECIMAL_BASE = 10
 
 internal fun parseSingleCitationMarker(raw: String): Int? {
-    if (raw.isEmpty() || raw.length > MAX_MARKER_DIGITS) return null
-    if (raw.length > 1 && raw[0] == '0') return null
-    if (raw.any { it !in '0'..'9' }) return null
-    return raw.toIntOrNull()
+    if (raw.isEmpty() || raw.length > MAX_ENTRY_CHARS) return null
+    var begin = 0
+    var end = raw.length
+    while (begin < end && raw[begin] == ' ') begin += 1
+    while (end > begin && raw[end - 1] == ' ') end -= 1
+    val length = end - begin
+    if (length <= 0) return null
+    if (length > 1 && raw[begin] == '0') return null
+    var value = 0
+    for (index in begin until end) {
+        val digit = raw[index]
+        if (digit < '0' || digit > '9') return null
+        value = value * DECIMAL_BASE + (digit - '0')
+    }
+    return value
 }
 
-/** Splits [text] on `[N]` markers, in order. Grouped `[N, M]` markers and non-canonical integers (leading zeros or >8 digits) stay plain text. */
+/**
+ * Splits [text] on single `[N]` markers (allowing surrounding ASCII spaces
+ * within the 8-character entry bound, matching `CitationFilter` and
+ * `CitationParser`), in order. Grouped `[N, M]` markers and non-canonical
+ * integers (leading zeros or >8 entry chars) stay plain text.
+ */
 internal fun splitOnCitationMarkers(text: String): List<TextOrMarker> {
     val result = mutableListOf<TextOrMarker>()
     var last = 0
     for (match in MARKER_REGEX.findAll(text)) {
         val marker = parseSingleCitationMarker(match.groupValues[1]) ?: continue
         if (match.range.first > last) result += TextOrMarker.Text(text.substring(last, match.range.first))
-        result += TextOrMarker.Marker(marker)
+        result += TextOrMarker.Marker(marker, match.value)
         last = match.range.last + 1
     }
     if (last < text.length) result += TextOrMarker.Text(text.substring(last))
@@ -140,7 +158,7 @@ public fun MarkdownWithCitations(
                             if (segment.n in citations) {
                                 appendInlineContent(inlineContentId(index), "[${segment.n}]")
                             } else {
-                                append("[${segment.n}]")
+                                append(segment.raw)
                             }
                     }
                 }

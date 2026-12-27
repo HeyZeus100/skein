@@ -297,6 +297,16 @@ class PromptGuardTest {
         assertEquals(listOf(1, 2, 3, 4), citations.toList())
     }
 
+    @Test
+    fun citations_allowed_handles_spaced_single_markers_consistently() {
+        assertEquals(setOf(1), PromptGuard.citationsAllowed("see [ 1 ]", setOf(1)).second)
+        assertEquals(setOf(1), PromptGuard.citationsAllowed("see [1 ]", setOf(1)).second)
+        assertEquals(setOf(1), PromptGuard.citationsAllowed("see [ 1]", setOf(1)).second)
+        assertTrue(PromptGuard.citationsAllowed("see [        1]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("see [ 01 ]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("see [\t1\t]", setOf(1)).second.isEmpty())
+    }
+
     // ------------------------------------------------------------------
     // AC3 — output neutralization.
     // ------------------------------------------------------------------

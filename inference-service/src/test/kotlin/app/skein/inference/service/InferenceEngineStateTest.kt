@@ -389,7 +389,9 @@ class InferenceEngineStateTest {
     }
 
     @Test
-    fun `terminal drop count after byte-limit preflush is reported before onDone`() {
+    fun `terminal drop count after byte-limit preflush is reported before onDone within eight-batch ceiling`() {
+        var maxInFlightBeforeDone = 0
+        lateinit var queuedCallbacks: CallbackDispatcher
         val queuedRunner =
             object : TaskRunner {
                 val queue = ArrayDeque<() -> Unit>()
@@ -410,9 +412,9 @@ class InferenceEngineStateTest {
                     while (queue.isNotEmpty()) queue.removeFirst().invoke()
                 }
             }
-        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+        queuedCallbacks = CallbackDispatcher(queuedRunner)
         // Saturate 7 of the 8 in-flight callback slots so the byte-limit preflush
-        // consumes slot 8 and causes the trailing token to be shed on final flush.
+        // consumes slot 8 and the trailing token must evict oldest rather than adding slot 9.
         repeat(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES - 1) { queuedCallbacks.deliver {} }
 
         val nearFullPiece = "x".repeat(8188)
@@ -438,12 +440,14 @@ class InferenceEngineStateTest {
                 override fun tokenToPieceBytes(
                     model: Long,
                     id: Int,
-                ): ByteArray =
-                    when (id) {
+                ): ByteArray {
+                    maxInFlightBeforeDone = maxOf(maxInFlightBeforeDone, queuedCallbacks.inFlight)
+                    return when (id) {
                         1 -> nearFullPiece.toByteArray(Charsets.UTF_8)
                         2 -> "a".toByteArray(Charsets.UTF_8)
                         else -> ByteArray(0)
                     }
+                }
             }
 
         val queuedEngine = InferenceEngineState(twoTokenBackend, InlineTaskRunner(), queuedCallbacks)
@@ -483,15 +487,127 @@ class InferenceEngineStateTest {
             }
 
         queuedEngine.generate(generateRequest(maxTokens = 4), cb)
+        // Before drain, queuedCallbacks holds at most 8 pre-done callbacks plus the single onDone.
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1)
+        assertThat(maxInFlightBeforeDone).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
         queuedRunner.drain()
 
-        assertThat(recorder.tokenBatches.map { it.toList() })
-            .containsExactly(listOf(nearFullPiece), emptyList<String>())
-            .inOrder()
-        assertThat(recorder.droppedCounts).containsExactly(0, 1).inOrder()
-        assertThat(events)
-            .containsExactly("tokens(count=1,dropped=0)", "tokens(count=0,dropped=1)", "done(EOS)")
-            .inOrder()
+        assertThat(recorder.tokenBatches.size).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        for (batch in recorder.tokenBatches) {
+            val batchBytes = batch.sumOf { it.length.toLong() * 2L + 4L }
+            assertThat(batchBytes).isAtMost(TransportRules.TOKEN_BATCH_MAX_BYTES.toLong())
+        }
+        val deliveredPieces = recorder.tokenBatches.sumOf { it.size }
+        val reportedDropped = recorder.droppedCounts.sum()
+        assertThat(reportedDropped).isEqualTo(1)
+        assertThat(deliveredPieces + reportedDropped).isEqualTo(2)
+        assertThat(recorder.tokenBatches.map { it.toList() }).containsExactly(listOf("a")).inOrder()
+        assertThat(recorder.droppedCounts).containsExactly(1).inOrder()
+        assertThat(events).containsExactly("tokens(count=1,dropped=1)", "done(EOS)").inOrder()
+    }
+
+    @Test
+    fun `stalled callback runner keeps at most eight onTokens in flight and preserves drop accounting`() {
+        var maxInFlightDuringGeneration = 0
+        lateinit var queuedCallbacks: CallbackDispatcher
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() {
+                    queue.clear()
+                }
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        queuedCallbacks = CallbackDispatcher(queuedRunner)
+
+        // 9 full 16-token batches + 1 trailing token = 145 tokens while the callback runner is stalled.
+        val totalTokens = (TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1) * TransportRules.TOKEN_BATCH_MAX_TOKENS + 1
+        val streamingBackend =
+            object : FakeLlamaBackend() {
+                private var step = 0
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = token > totalTokens
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray {
+                    maxInFlightDuringGeneration = maxOf(maxInFlightDuringGeneration, queuedCallbacks.inFlight)
+                    return "t$id".toByteArray(Charsets.UTF_8)
+                }
+            }
+
+        val queuedEngine = InferenceEngineState(streamingBackend, InlineTaskRunner(), queuedCallbacks)
+        queuedEngine.onSessionUnlocked(epoch)
+        queuedEngine.load(loadRequest())
+
+        val events = mutableListOf<String>()
+        val recorder = RecordingCallback()
+        val cb =
+            object : app.skein.ipc.IInferenceCallback.Stub() {
+                override fun onTokens(
+                    requestId: Int,
+                    pieces: Array<out String>?,
+                    ids: IntArray?,
+                    dropped: Int,
+                ) {
+                    recorder.onTokens(requestId, pieces, ids, dropped)
+                    events += "tokens(count=${pieces?.size ?: 0},dropped=$dropped)"
+                }
+
+                override fun onDone(
+                    requestId: Int,
+                    stats: app.skein.ipc.GenStats,
+                ) {
+                    recorder.onDone(requestId, stats)
+                    events += "done(${stats.stopReason})"
+                }
+
+                override fun onError(
+                    requestId: Int,
+                    code: Int,
+                    message: String?,
+                ) {
+                    recorder.onError(requestId, code, message)
+                    events += "error($code)"
+                }
+            }
+
+        queuedEngine.generate(generateRequest(maxTokens = totalTokens + 1), cb)
+        // At most 8 token batches plus 1 terminal onDone are ever queued.
+        assertThat(maxInFlightDuringGeneration).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        assertThat(queuedCallbacks.inFlight).isEqualTo(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1)
+        queuedRunner.drain()
+
+        assertThat(recorder.tokenBatches).hasSize(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        val deliveredPieces = recorder.tokenBatches.flatMap { it.toList() }
+        val totalDropped = recorder.droppedCounts.sum()
+        // Oldest 2 batches (32 tokens) were evicted; newest 113 tokens (t33..t145) arrive in order.
+        assertThat(totalDropped).isEqualTo(2 * TransportRules.TOKEN_BATCH_MAX_TOKENS)
+        assertThat(deliveredPieces.size + totalDropped).isEqualTo(totalTokens)
+        assertThat(deliveredPieces.first()).isEqualTo("t33")
+        assertThat(deliveredPieces.last()).isEqualTo("t$totalTokens")
+        assertThat(events.last()).isEqualTo("done(EOS)")
     }
 
     @Test
