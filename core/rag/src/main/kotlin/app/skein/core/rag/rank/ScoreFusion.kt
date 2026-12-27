@@ -99,30 +99,27 @@ public class ScoreFusion(
         fusedRecall: Map<ChunkId, Double>,
         docByChunk: Map<ChunkId, DocId>,
     ): Map<DocId, Double> {
+        var maxScore = 0.0
+        for ((chunkId, score) in fusedRecall) {
+            if (chunkId !in docByChunk) continue
+            val clean = sanitizePositive(score)
+            if (clean > maxScore) maxScore = clean
+        }
+        if (maxScore <= 0.0) return emptyMap()
+
         val perDoc = HashMap<DocId, Double>()
         for ((chunkId, score) in fusedRecall) {
             val docId = docByChunk[chunkId] ?: continue
-            perDoc[docId] = (perDoc[docId] ?: 0.0) + sanitizePositive(score)
+            val scaled = sanitizePositive(score) / maxScore
+            perDoc[docId] = (perDoc[docId] ?: 0.0) + scaled
         }
-        var maxDoc = 0.0
+        val sortedDocs = perDoc.keys.sorted()
         var total = 0.0
-        for (value in perDoc.values) {
-            if (value > maxDoc) maxDoc = value
-            total += value
-        }
-        if (maxDoc <= 0.0) return emptyMap()
-        if (!total.isFinite()) {
-            total = 0.0
-            for ((docId, value) in perDoc) {
-                val scaled = value / maxDoc
-                perDoc[docId] = scaled
-                total += scaled
-            }
-        }
+        for (docId in sortedDocs) total += perDoc.getValue(docId)
         if (total <= 0.0 || !total.isFinite()) return emptyMap()
 
-        val out = LinkedHashMap<DocId, Double>(perDoc.size * 2)
-        for (docId in perDoc.keys.sorted()) out[docId] = perDoc.getValue(docId) / total
+        val out = LinkedHashMap<DocId, Double>(sortedDocs.size * 2)
+        for (docId in sortedDocs) out[docId] = perDoc.getValue(docId) / total
         return out
     }
 

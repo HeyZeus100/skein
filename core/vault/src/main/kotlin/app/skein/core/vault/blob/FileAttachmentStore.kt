@@ -27,6 +27,7 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicLong
 
@@ -63,10 +64,16 @@ import java.util.concurrent.atomic.AtomicLong
  * whose termination and key derivation were the things being fixed would keep
  * both weaknesses reachable.
  */
-public class FileAttachmentStore(
+public class FileAttachmentStore internal constructor(
     private val dir: File,
     private val masterKey: () -> ByteArray,
+    private val publishOps: PublishOps,
 ) : AttachmentStore {
+    public constructor(
+        dir: File,
+        masterKey: () -> ByteArray,
+    ) : this(dir = dir, masterKey = masterKey, publishOps = DefaultPublishOps)
+
     private val writes = AttachmentWriteRegistry.forDirectory(dir)
 
     init {
@@ -94,6 +101,7 @@ public class FileAttachmentStore(
             dir.mkdirs()
             val finalFile = File(dir, id)
             val tempFile = File(dir, ".$id.${nextTempToken()}.tmp")
+            var published = false
             try {
                 val written = writeToTempFile(id, tempFile, write)
                 // An attachment id names exactly one plaintext for its lifetime;
@@ -104,12 +112,16 @@ public class FileAttachmentStore(
                 // unsupported) and refuses collisions with AlreadyExists.
                 if (allowOverwrite) {
                     Files.move(tempFile.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    published = true
                 } else {
                     publishWriteOnce(id, tempFile, finalFile)
+                    published = true
                 }
                 written
             } catch (t: Throwable) {
-                tempFile.delete()
+                if (!published) {
+                    runCatching { tempFile.delete() }
+                }
                 throw t
             }
         }
@@ -119,26 +131,50 @@ public class FileAttachmentStore(
         tempFile: File,
         finalFile: File,
     ) {
-        synchronized(writes.publishLock) {
-            if (finalFile.exists()) throw AttachmentException.AlreadyExists(id)
-            try {
-                Files.createLink(finalFile.toPath(), tempFile.toPath())
-                Files.deleteIfExists(tempFile.toPath())
-            } catch (_: FileAlreadyExistsException) {
-                throw AttachmentException.AlreadyExists(id)
-            } catch (_: UnsupportedOperationException) {
-                if (finalFile.exists()) throw AttachmentException.AlreadyExists(id)
-                Files.move(tempFile.toPath(), finalFile.toPath())
-            } catch (e: FileSystemException) {
+        val linked =
+            synchronized(writes.publishLock) {
                 if (finalFile.exists()) throw AttachmentException.AlreadyExists(id)
                 try {
-                    Files.move(tempFile.toPath(), finalFile.toPath())
+                    publishOps.createLink(finalFile.toPath(), tempFile.toPath())
+                    true
                 } catch (_: FileAlreadyExistsException) {
                     throw AttachmentException.AlreadyExists(id)
-                } catch (_: IOException) {
-                    throw e
+                } catch (_: UnsupportedOperationException) {
+                    moveWithoutOverwrite(id, tempFile, finalFile)
+                    false
+                } catch (e: FileSystemException) {
+                    if (finalFile.exists()) throw AttachmentException.AlreadyExists(id)
+                    moveWithoutOverwrite(id, tempFile, finalFile, fallbackCause = e)
+                    false
                 }
             }
+        if (linked) {
+            // The final blob is already committed at finalFile. A failure to unlink
+            // the temporary hard-link must never mask or fail the published write;
+            // orphan temp sweeping cleans up leftover temp files.
+            try {
+                publishOps.deleteTempFile(tempFile.toPath())
+            } catch (_: IOException) {
+                // Contained: finalFile is already published and intact.
+            } catch (_: SecurityException) {
+                // Contained: finalFile is already published and intact.
+            }
+        }
+    }
+
+    private fun moveWithoutOverwrite(
+        id: DocId,
+        tempFile: File,
+        finalFile: File,
+        fallbackCause: IOException? = null,
+    ) {
+        if (finalFile.exists()) throw AttachmentException.AlreadyExists(id)
+        try {
+            publishOps.move(tempFile.toPath(), finalFile.toPath())
+        } catch (_: FileAlreadyExistsException) {
+            throw AttachmentException.AlreadyExists(id)
+        } catch (e: IOException) {
+            throw fallbackCause ?: e
         }
     }
 
@@ -316,5 +352,39 @@ public class FileAttachmentStore(
             tempToken.updateAndGet { prev ->
                 maxOf(prev + 1L, System.nanoTime().coerceAtLeast(1L))
             }
+    }
+
+    internal interface PublishOps {
+        fun createLink(
+            link: Path,
+            existing: Path,
+        )
+
+        fun move(
+            source: Path,
+            target: Path,
+        )
+
+        fun deleteTempFile(path: Path)
+    }
+
+    private object DefaultPublishOps : PublishOps {
+        override fun createLink(
+            link: Path,
+            existing: Path,
+        ) {
+            Files.createLink(link, existing)
+        }
+
+        override fun move(
+            source: Path,
+            target: Path,
+        ) {
+            Files.move(source, target)
+        }
+
+        override fun deleteTempFile(path: Path) {
+            Files.deleteIfExists(path)
+        }
     }
 }

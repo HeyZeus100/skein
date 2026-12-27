@@ -293,7 +293,8 @@ public class Migrator(
         table: String,
         column: String,
     ): Boolean {
-        conn.prepare("PRAGMA table_info($table);").use { stmt ->
+        val quotedTable = "\"${table.replace("\"", "\"\"")}\""
+        conn.prepare("PRAGMA table_info($quotedTable);").use { stmt ->
             while (stmt.step()) {
                 if (stmt.getText(1) == column) return true
             }
@@ -437,30 +438,21 @@ internal sealed class Witness {
  */
 internal fun migrationWitness(sql: String): Witness? {
     for (rawStatement in MigrationStatementSplitter.split(sql)) {
-        val statement = stripCommentLines(rawStatement)
-        if (statement.isBlank()) continue
-
-        CREATE_TABLE_REGEX.find(statement)?.let { return Witness.TableExists(it.groupValues[1]) }
-        CREATE_VIRTUAL_TABLE_REGEX.find(statement)?.let { return Witness.TableExists(it.groupValues[1]) }
-        ALTER_ADD_COLUMN_REGEX.find(statement)?.let {
-            return Witness.ColumnExists(it.groupValues[1], it.groupValues[2])
+        when (val ddl = MigrationSqlParser.parseStatement(rawStatement)) {
+            is MigrationSqlParser.Ddl.CreateTable -> return Witness.TableExists(ddl.table)
+            is MigrationSqlParser.Ddl.CreateVirtualTable -> return Witness.TableExists(ddl.table)
+            is MigrationSqlParser.Ddl.AlterTableAddColumn -> return Witness.ColumnExists(ddl.table, ddl.column)
+            is MigrationSqlParser.Ddl.DropTable -> return Witness.TableAbsent(ddl.table)
+            is MigrationSqlParser.Ddl.CreateIndex,
+            is MigrationSqlParser.Ddl.CreateTrigger,
+            is MigrationSqlParser.Ddl.DropIndex,
+            is MigrationSqlParser.Ddl.DropTrigger,
+            null,
+            -> continue
         }
-        DROP_TABLE_REGEX.find(statement)?.let { return Witness.TableAbsent(it.groupValues[1]) }
     }
     return null
 }
-
-/**
- * Drops every line of [statement] that is (after trimming) a `--`
- * comment, mirroring the same convention already duplicated across this
- * module's contract tests (e.g. `MigratorInstrumentedTest.splitOnSentinel`)
- * for stripping a migration file's prose out of its SQL.
- */
-private fun stripCommentLines(statement: String): String =
-    statement
-        .lineSequence()
-        .filter { line -> !line.trimStart().startsWith("--") }
-        .joinToString("\n")
 
 /**
  * Computes the migrations that are absent from [applied] — the
@@ -543,15 +535,6 @@ public fun latestMigrationVersion(
 }
 
 private val LATEST_VERSION_FILE_NAME_REGEX = Regex("""(\d+)_[^/]+\.sql""")
-
-private val CREATE_TABLE_REGEX =
-    Regex("""(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-private val CREATE_VIRTUAL_TABLE_REGEX =
-    Regex("""(?i)\bCREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-private val ALTER_ADD_COLUMN_REGEX =
-    Regex("""(?i)\bALTER\s+TABLE\s+["`]?(\w+)["`]?\s+ADD\s+COLUMN\s+["`]?(\w+)["`]?""")
-private val DROP_TABLE_REGEX =
-    Regex("""(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
 
 /**
  * Thrown when the migration manifest (`migrations/INDEX.txt`) or a file

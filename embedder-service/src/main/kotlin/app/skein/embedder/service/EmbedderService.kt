@@ -118,10 +118,7 @@ internal class EmbedderEndpoint(
                         ).single()
                 withBackend(req.sessionEpoch) { backend ->
                     val spans = backend.extractEntities(text, req.labels, cancellation)
-                    if (spans.any {
-                            !it.score.isFinite() || it.start < 0 || it.end < it.start || it.end > text.length
-                        }
-                    ) {
+                    if (spans.any { !isValidEntitySpan(it, text) }) {
                         throw EmbedderModelException(ErrorCode.INVALID_MODEL)
                     }
                     spans
@@ -281,6 +278,26 @@ internal class EmbedderEndpoint(
             }
         }
     }
+
+    private fun isValidEntitySpan(
+        span: EntitySpanParcel,
+        text: String,
+    ): Boolean =
+        span.score.isFinite() &&
+            span.start >= 0 &&
+            span.end >= span.start &&
+            span.end <= text.length &&
+            !splitsSurrogatePair(text, span.start) &&
+            !splitsSurrogatePair(text, span.end)
+
+    private fun splitsSurrogatePair(
+        text: String,
+        index: Int,
+    ): Boolean =
+        index > 0 &&
+            index < text.length &&
+            Character.isHighSurrogate(text[index - 1]) &&
+            Character.isLowSurrogate(text[index])
 
     private fun isValidEmbeddingBatch(
         flat: ByteArray,

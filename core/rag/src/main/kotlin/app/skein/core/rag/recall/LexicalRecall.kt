@@ -84,23 +84,35 @@ public class LexicalRecall(
         val raw = index.bm25(query, k).filter { it.score.isFinite() }
         if (raw.isEmpty()) return emptyList()
 
-        val maxScore = raw.maxOf { it.score }
+        val sorted = raw.sortedWith(compareByDescending<ScoredChunk> { it.score }.thenBy { it.chunkId })
+        val maxScore = sorted.first().score
+        val minScore = sorted.last().score
         val normalized =
-            if (maxScore > 0.0) {
-                raw.map { it.copy(score = (it.score.coerceAtLeast(0.0) / maxScore).coerceIn(0.0, 1.0)) }
-            } else {
-                val minScore = raw.minOf { it.score }
-                val span = maxScore - minScore
-                if (span > 0.0 && span.isFinite()) {
-                    raw.map { it.copy(score = ((it.score - minScore) / span).coerceIn(0.0, 1.0)) }
-                } else {
-                    raw.map { it.copy(score = 1.0) }
+            when {
+                minScore >= 0.0 ->
+                    if (maxScore > 0.0) {
+                        sorted.map { it.copy(score = (it.score / maxScore).coerceIn(0.0, 1.0)) }
+                    } else {
+                        sorted.map { it.copy(score = 1.0) }
+                    }
+                else -> {
+                    val span = maxScore - minScore
+                    when {
+                        span == 0.0 -> sorted.map { it.copy(score = 1.0) }
+                        span.isFinite() ->
+                            sorted.map { it.copy(score = ((it.score - minScore) / span).coerceIn(0.0, 1.0)) }
+                        else -> {
+                            val halfMin = minScore * 0.5
+                            val halfSpan = maxScore * 0.5 - halfMin
+                            sorted.map {
+                                it.copy(score = ((it.score * 0.5 - halfMin) / halfSpan).coerceIn(0.0, 1.0))
+                            }
+                        }
+                    }
                 }
             }
 
-        return normalized
-            .sortedWith(compareByDescending<ScoredChunk> { it.score }.thenBy { it.chunkId })
-            .take(k)
+        return normalized.take(k)
     }
 
     public companion object {

@@ -27,6 +27,9 @@ import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.FileSystemException
+import java.nio.file.Files
+import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
@@ -488,6 +491,97 @@ class FileAttachmentStoreTest {
                 assertThat(chunk0Buffer.all { it == 0.toByte() }).isTrue()
             }
         }
+
+    @Test
+    fun `failing temp unlink after link creation preserves committed blob instead of throwing AlreadyExists`() =
+        runTest {
+            val dir = tempDir.newDir("unlink-fail")
+            var unlinkedPath: Path? = null
+            val failingUnlinkOps =
+                object : FileAttachmentStore.PublishOps {
+                    override fun createLink(
+                        link: Path,
+                        existing: Path,
+                    ) {
+                        Files.createLink(link, existing)
+                    }
+
+                    override fun move(
+                        source: Path,
+                        target: Path,
+                    ) {
+                        Files.move(source, target)
+                    }
+
+                    override fun deleteTempFile(path: Path) {
+                        unlinkedPath = path
+                        throw FileSystemException(path.toString(), null, "simulated unlink failure")
+                    }
+                }
+            val store = FileAttachmentStore(dir = dir, masterKey = { master() }, publishOps = failingUnlinkOps)
+            val id = "doc-unlink-fail"
+            val payload = randomBytes(4096)
+
+            val written = store.write(id) { out -> out.write(payload) }
+
+            assertThat(written).isEqualTo(payload.size.toLong())
+            assertThat(unlinkedPath).isNotNull()
+            assertThat(Files.exists(requireNotNull(unlinkedPath))).isTrue()
+            assertThat(store.open(id).use { it.readBytes() }).isEqualTo(payload)
+            assertThrows<AttachmentException.AlreadyExists> {
+                store.write(id) { out -> out.write(randomBytes(1024)) }
+            }
+        }
+
+    @Test
+    fun `reader constructor zeroes allocated key copy when file open or raf length fails`() {
+        val header = ByteArray(SkatFormat.HEADER_SIZE)
+        SkatFormat.MAGIC.toByteArray(Charsets.US_ASCII).copyInto(header, 0)
+        header[4] = SkatFormat.VERSION
+
+        // Failure 1: RandomAccessFile open fails on a missing file.
+        val missingFile = tempDir.root.resolve("does-not-exist")
+        var openFailKeyCopy: ByteArray? = null
+        assertThrows<IOException> {
+            SkeinAttachmentInputStream(
+                file = missingFile,
+                fileKey = ByteArray(32) { 0x5A },
+                header = header,
+                id = "doc-missing-open",
+                openFile = { target -> RandomAccessFile(target, "r") },
+                copyKey = { key -> key.copyOf().also { openFailKeyCopy = it } },
+            )
+        }
+        assertThat(openFailKeyCopy).isNotNull()
+        assertThat(requireNotNull(openFailKeyCopy).all { it == 0.toByte() }).isTrue()
+
+        // Failure 2: raf.length() throws IOException after opening the file.
+        val realFile = tempDir.newDir("length-fail").resolve("container").apply { writeBytes(header) }
+        var lengthFailKeyCopy: ByteArray? = null
+        var rafClosed = false
+        assertThrows<IOException> {
+            SkeinAttachmentInputStream(
+                file = realFile,
+                fileKey = ByteArray(32) { 0x6B },
+                header = header,
+                id = "doc-length-fail",
+                openFile = { target ->
+                    object : RandomAccessFile(target, "r") {
+                        override fun length(): Long = throw IOException("simulated raf.length failure")
+
+                        override fun close() {
+                            rafClosed = true
+                            super.close()
+                        }
+                    }
+                },
+                copyKey = { key -> key.copyOf().also { lengthFailKeyCopy = it } },
+            )
+        }
+        assertThat(rafClosed).isTrue()
+        assertThat(lengthFailKeyCopy).isNotNull()
+        assertThat(requireNotNull(lengthFailKeyCopy).all { it == 0.toByte() }).isTrue()
+    }
 
     // ---- helpers ----
 

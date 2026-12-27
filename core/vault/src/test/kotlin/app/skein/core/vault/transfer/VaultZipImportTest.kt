@@ -280,4 +280,41 @@ public class VaultZipImportTest {
             assertThat(target.getDocument(dots.id)?.title).isEqualTo("..")
             assertThat(target.getDocument(dots.id)?.bodyMd).isEqualTo("Ellipsis note.")
         }
+
+    @Test
+    public fun `export then import round-trips dot-only, trailing-dot, and Windows reserved titles safely`() =
+        runTest {
+            val source = InMemoryVaultRepository()
+            val titles = listOf("...", "trailing...", "CON", "CON.md", "aux", "LPT1.txt")
+            val created =
+                titles.map { title ->
+                    source.createDocument(NewDocument(DocumentKind.NOTE, title, "Body for $title"))
+                }
+            val archive = export(source)
+
+            val entryNames = mutableListOf<String>()
+            java.util.zip.ZipInputStream(ByteArrayInputStream(archive)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entryNames += entry.name
+                }
+            }
+            val markdownEntries = entryNames.filter { it.endsWith(".md") }
+            assertThat(markdownEntries).hasSize(titles.size)
+            for (name in markdownEntries) {
+                assertWithMessage(name).that(VaultZipImporter.isSafeEntryName(name)).isTrue()
+                val stem = name.substringBefore('.').trimEnd().uppercase(java.util.Locale.ROOT)
+                assertWithMessage(name).that(stem).isNotIn(listOf("CON", "PRN", "AUX", "NUL", "LPT1"))
+                assertWithMessage(name).that(name.removeSuffix(".md").endsWith(".")).isFalse()
+            }
+
+            val target = InMemoryVaultRepository()
+            val result = ImportServiceImpl(target).importVaultZip(ByteArrayInputStream(archive))
+
+            assertThat(result).isEqualTo(VaultZipImportResult(imported = titles.size, skipped = 0, truncated = false))
+            for ((doc, title) in created.zip(titles)) {
+                assertThat(target.getDocument(doc.id)?.title).isEqualTo(title)
+                assertThat(target.getDocument(doc.id)?.bodyMd).isEqualTo("Body for $title")
+            }
+        }
 }

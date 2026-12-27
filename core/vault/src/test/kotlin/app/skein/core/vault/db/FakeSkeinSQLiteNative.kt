@@ -1,5 +1,6 @@
 package app.skein.core.vault.db
 
+import app.skein.core.vault.db.migrations.MigrationSqlParser
 import app.skein.core.vault.index.IndexSql
 
 /**
@@ -166,49 +167,38 @@ internal class FakeSkeinSQLiteNative : SkeinSQLiteNative {
      * than reproducing the exact bug this fake exists to catch.
      */
     private fun trackSchemaDdl(sql: String) {
-        val ddl = stripCommentLines(sql)
-        CREATE_TABLE_REGEX.find(ddl)?.let { schemaObjectType[it.groupValues[1]] = "table" }
-        CREATE_INDEX_REGEX.find(ddl)?.let { match ->
-            val (name, table) = match.destructured
-            schemaObjectType[name] = "index"
-            dependentsOf[name] = table
-        }
-        CREATE_TRIGGER_REGEX.find(ddl)?.let { match ->
-            val (name, table) = match.destructured
-            schemaObjectType[name] = "trigger"
-            dependentsOf[name] = table
-        }
-        DROP_TABLE_REGEX.find(ddl)?.let { match ->
-            val table = match.groupValues[1]
-            schemaObjectType.remove(table)
-            val cascaded = dependentsOf.filterValues { it == table }.keys.toList()
-            cascaded.forEach {
-                schemaObjectType.remove(it)
-                dependentsOf.remove(it)
+        when (val ddl = MigrationSqlParser.parseStatement(sql)) {
+            is MigrationSqlParser.Ddl.CreateTable -> schemaObjectType[ddl.table] = "table"
+            is MigrationSqlParser.Ddl.CreateVirtualTable -> schemaObjectType[ddl.table] = "table"
+            is MigrationSqlParser.Ddl.CreateIndex -> {
+                schemaObjectType[ddl.index] = "index"
+                dependentsOf[ddl.index] = ddl.table
             }
-        }
-        DROP_INDEX_REGEX.find(ddl)?.let { match ->
-            schemaObjectType.remove(match.groupValues[1])
-            dependentsOf.remove(match.groupValues[1])
-        }
-        DROP_TRIGGER_REGEX.find(ddl)?.let { match ->
-            schemaObjectType.remove(match.groupValues[1])
-            dependentsOf.remove(match.groupValues[1])
+            is MigrationSqlParser.Ddl.CreateTrigger -> {
+                schemaObjectType[ddl.trigger] = "trigger"
+                dependentsOf[ddl.trigger] = ddl.table
+            }
+            is MigrationSqlParser.Ddl.DropTable -> {
+                schemaObjectType.remove(ddl.table)
+                val cascaded = dependentsOf.filterValues { it == ddl.table }.keys.toList()
+                cascaded.forEach {
+                    schemaObjectType.remove(it)
+                    dependentsOf.remove(it)
+                }
+            }
+            is MigrationSqlParser.Ddl.DropIndex -> {
+                schemaObjectType.remove(ddl.index)
+                dependentsOf.remove(ddl.index)
+            }
+            is MigrationSqlParser.Ddl.DropTrigger -> {
+                schemaObjectType.remove(ddl.trigger)
+                dependentsOf.remove(ddl.trigger)
+            }
+            is MigrationSqlParser.Ddl.AlterTableAddColumn,
+            null,
+            -> Unit
         }
     }
-
-    /**
-     * Drops every line of [statement] that is (after trimming) a `--`
-     * comment. Mirrors `Migrator.migrationWitness`'s and
-     * `VaultLifecycle.applyStatement`'s identically-named,
-     * identically-motivated helper (skein-hctx) — see [trackSchemaDdl]'s
-     * doc.
-     */
-    private fun stripCommentLines(statement: String): String =
-        statement
-            .lineSequence()
-            .filter { line -> !line.trimStart().startsWith("--") }
-            .joinToString("\n")
 
     override fun nativeFinalize(stmtHandle: Long) = Unit
 
@@ -379,23 +369,7 @@ internal class FakeSkeinSQLiteNative : SkeinSQLiteNative {
         private val USER_VERSION_SET_REGEX = Regex("""PRAGMA\s+user_version\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
         private val BUSY_TIMEOUT_SET_REGEX = Regex("""PRAGMA\s+busy_timeout\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
 
-        // Mirrors VaultLifecycle's own CREATE/DROP matching (skein-hctx) --
-        // see schemaObjectType's doc for why this fake needs its own copy
-        // rather than sharing that private, production-side logic.
         private val SQLITE_MASTER_TYPE_QUERY_REGEX = Regex("""sqlite_master\s+WHERE\s+type\s*=\s*'(\w+)'""")
-        private val CREATE_TABLE_REGEX =
-            Regex("""(?i)CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-        private val CREATE_INDEX_REGEX =
-            Regex(
-                """(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?\s+ON\s+["`]?(\w+)["`]?""",
-            )
-        private val CREATE_TRIGGER_REGEX =
-            Regex(
-                """(?is)CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?.*?\bON\s+["`]?(\w+)["`]?""",
-            )
-        private val DROP_TABLE_REGEX = Regex("""(?i)DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-        private val DROP_INDEX_REGEX = Regex("""(?i)DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-        private val DROP_TRIGGER_REGEX = Regex("""(?i)DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
 
         // From sqlite3.h: SQLITE_INTEGER=1, FLOAT=2, TEXT=3, BLOB=4, NULL=5.
         private const val SQLITE_TYPE_INTEGER = 1

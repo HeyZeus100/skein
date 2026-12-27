@@ -223,7 +223,9 @@ public class VaultKeyProviderImpl internal constructor(
                 when (val attempt = wrapUnder(VaultKeyProvider.Factor.BIOMETRIC, newMaster, auth)) {
                     is WrapAttempt.Wrapped -> attempt.wrap
                     WrapAttempt.UserCancelled -> {
-                        cleanupOnSetupFail()
+                        if (!cleanupOnSetupFail()) {
+                            return SetupResult.Failed("failed to clean up Layer-0 Keystore entries")
+                        }
                         return SetupResult.UserCancelled
                     }
                     is WrapAttempt.Rejected -> {
@@ -243,7 +245,9 @@ public class VaultKeyProviderImpl internal constructor(
                 when (val attempt = wrapUnder(VaultKeyProvider.Factor.DEVICE_CREDENTIAL, newMaster, auth)) {
                     is WrapAttempt.Wrapped -> attempt.wrap
                     WrapAttempt.UserCancelled -> {
-                        cleanupOnSetupFail()
+                        if (!cleanupOnSetupFail()) {
+                            return SetupResult.Failed("failed to clean up Layer-0 Keystore entries")
+                        }
                         return SetupResult.UserCancelled
                     }
                     is WrapAttempt.Rejected -> {
@@ -518,7 +522,7 @@ public class VaultKeyProviderImpl internal constructor(
                 createAll(requireStrongBox = true)
                 return true
             } catch (_: StrongBoxUnavailableException) {
-                cleanupOnSetupFail()
+                if (!cleanupOnSetupFail()) return null
             } catch (_: Throwable) {
                 cleanupOnSetupFail()
                 return null
@@ -533,8 +537,16 @@ public class VaultKeyProviderImpl internal constructor(
         }
     }
 
-    private fun cleanupOnSetupFail() {
-        listOf(ALIAS_BIOMETRIC, ALIAS_CREDENTIAL).forEach(keystore::deleteEntry)
+    private fun cleanupOnSetupFail(): Boolean {
+        var allDeleted = true
+        for (alias in listOf(ALIAS_BIOMETRIC, ALIAS_CREDENTIAL)) {
+            try {
+                keystore.deleteEntry(alias)
+            } catch (_: Throwable) {
+                allDeleted = false
+            }
+        }
+        return allDeleted
     }
 
     /**

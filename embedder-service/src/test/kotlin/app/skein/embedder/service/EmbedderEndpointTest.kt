@@ -265,6 +265,56 @@ class EmbedderEndpointTest {
         }
     }
 
+    @Test
+    fun extractEntitiesRejectsSpansSplittingSurrogatePairAndAcceptsWholePair() {
+        val emojiText = "A\uD83D\uDE03"
+        val cases =
+            listOf(
+                EntitySpanParcel(1, 2, "\uD83D", "PER", 0.9f),
+                EntitySpanParcel(2, 3, "\uDE03", "PER", 0.9f),
+                EntitySpanParcel(0, 2, "A\uD83D", "PER", 0.9f),
+                EntitySpanParcel(2, 2, "", "PER", 0.9f),
+            )
+        var nextIndex = 0
+        var acceptValid = false
+        val validSpan = EntitySpanParcel(1, 3, "\uD83D\uDE03", "PER", 0.9f)
+        val backend =
+            object : TestBackend() {
+                override fun extractEntities(
+                    text: String,
+                    labels: List<String>,
+                    cancellation: EmbedderCancellation,
+                ): List<EntitySpanParcel> = if (acceptValid) listOf(validSpan) else listOf(cases[nextIndex++])
+            }
+        EmbedderEndpoint(EmbedderBackendFactory { _, _, _, _ -> backend }, {}).use { endpoint ->
+            endpoint.onSessionUnlocked(7)
+            assertEquals(ErrorCode.OK, endpoint.load(request()))
+            cases.indices.forEach { offset ->
+                assertCode(ErrorCode.INVALID_MODEL) {
+                    endpoint.extractEntities(
+                        ExtractEntitiesRequest(
+                            text = emojiText,
+                            labels = listOf("PER"),
+                            sessionEpoch = 7,
+                            requestId = 2 + offset,
+                        ),
+                    )
+                }
+            }
+            acceptValid = true
+            val result =
+                endpoint.extractEntities(
+                    ExtractEntitiesRequest(
+                        text = emojiText,
+                        labels = listOf("PER"),
+                        sessionEpoch = 7,
+                        requestId = 10,
+                    ),
+                )
+            assertEquals(listOf(validSpan), result)
+        }
+    }
+
     private fun runHardLockScenario(lockEpoch: Long) {
         val entered = CountDownLatch(1)
         val finish = CountDownLatch(1)

@@ -163,6 +163,30 @@ class VaultLifecycleTest {
         }
 
     @Test
+    fun `replayMigrationStatement handles block comments, schema qualifiers, and quoted identifiers`() {
+        val names = mutableSetOf<String>()
+        val dependents = mutableMapOf<String, String>()
+
+        val statements =
+            listOf(
+                "CREATE TABLE IF NOT EXISTS [things](id INT);",
+                """CREATE TABLE "foo-bar"(id INT, note TEXT DEFAULT '/* keep */ -- keep');""",
+                """CREATE UNIQUE INDEX IF NOT EXISTS main.[idx-foo] ON "foo-bar"(id);""",
+                """CREATE TRIGGER IF NOT EXISTS main.`trg-foo` AFTER INSERT ON "foo-bar" BEGIN SELECT 1; END;""",
+                "/* CREATE TABLE dummy */ CREATE TABLE actual(id INT);",
+                "CREATE TABLE main.legacy(id INT);",
+                "DROP TABLE IF EXISTS main.legacy;",
+                """DROP TABLE IF EXISTS main."foo-bar";""",
+            )
+        for (statement in statements) {
+            replayMigrationStatement(statement, names, dependents)
+        }
+
+        assertThat(names).containsExactly("things", "actual")
+        assertThat(dependents).isEmpty()
+    }
+
+    @Test
     fun `create then open then close then open then close round trip`() =
         runTest {
             val lifecycle = newLifecycle(tempDir.root, healthyFake())

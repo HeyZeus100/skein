@@ -284,4 +284,48 @@ class MigratorTest {
             migrationWitness("""ALTER TABLE "documents" ADD COLUMN "etag" TEXT;--;"""),
         ).isEqualTo(Witness.ColumnExists("documents", "etag"))
     }
+
+    @Test
+    fun `migrationWitness handles bracket identifiers, schema qualifiers, hyphenated quotes, and block comments`() {
+        assertThat(
+            migrationWitness("CREATE TABLE IF NOT EXISTS [things](id INT);"),
+        ).isEqualTo(Witness.TableExists("things"))
+        assertThat(
+            migrationWitness("DROP TABLE IF EXISTS main.legacy;"),
+        ).isEqualTo(Witness.TableAbsent("legacy"))
+        assertThat(
+            migrationWitness("""CREATE TABLE "foo-bar"(id INT);"""),
+        ).isEqualTo(Witness.TableExists("foo-bar"))
+        assertThat(
+            migrationWitness("/* CREATE TABLE dummy */ CREATE TABLE actual(id INT);"),
+        ).isEqualTo(Witness.TableExists("actual"))
+    }
+
+    @Test
+    fun `migrationWitness supports escaped quotes, backticks, string-literal comments, and rejects partial matches`() {
+        assertThat(
+            migrationWitness("""CREATE TABLE "foo""bar"(id INT);"""),
+        ).isEqualTo(Witness.TableExists("""foo"bar"""))
+        assertThat(
+            migrationWitness("CREATE TABLE `foo-bar`(id INT);"),
+        ).isEqualTo(Witness.TableExists("foo-bar"))
+        assertThat(
+            migrationWitness("CREATE TABLE `a``b`(id INT);"),
+        ).isEqualTo(Witness.TableExists("a`b"))
+        assertThat(
+            migrationWitness("""ALTER TABLE main."foo-bar" ADD COLUMN [col-1] TEXT DEFAULT '/* not a comment */';"""),
+        ).isEqualTo(Witness.ColumnExists("foo-bar", "col-1"))
+        assertThat(
+            migrationWitness("CREATE TABLE foo-bar(id INT);"),
+        ).isNull()
+        assertThat(
+            migrationWitness("""CREATE TABLE "unterminated(id INT);"""),
+        ).isNull()
+        assertThat(
+            migrationWitness("CREATE TABLE IF NOT EXISTS (id INT);"),
+        ).isNull()
+        assertThat(
+            migrationWitness("DROP TABLE IF EXISTS main.a.b;"),
+        ).isNull()
+    }
 }

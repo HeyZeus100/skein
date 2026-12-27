@@ -39,16 +39,31 @@ import javax.crypto.spec.SecretKeySpec
  * copy, and the decrypted chunk buffer) on [close]; the caller still wipes
  * the arrays it passed in.
  */
-internal class SkeinAttachmentInputStream(
+internal class SkeinAttachmentInputStream internal constructor(
     file: File,
     fileKey: ByteArray,
     header: ByteArray,
     private val id: DocId,
+    openFile: (File) -> RandomAccessFile,
+    copyKey: (ByteArray) -> ByteArray = ByteArray::copyOf,
 ) : InputStream() {
-    private val keyBytes = fileKey.copyOf()
-    private val staticHeader = SkatFormat.staticHeaderOf(header)
-    private val raf = RandomAccessFile(file, "r")
-    private val fileLength = raf.length()
+    internal constructor(
+        file: File,
+        fileKey: ByteArray,
+        header: ByteArray,
+        id: DocId,
+    ) : this(
+        file = file,
+        fileKey = fileKey,
+        header = header,
+        id = id,
+        openFile = { target -> RandomAccessFile(target, "r") },
+    )
+
+    private val keyBytes: ByteArray
+    private val staticHeader: ByteArray
+    private val raf: RandomAccessFile
+    private val fileLength: Long
     private var nextChunkIndex = 0L
     private var currentChunk: ByteArray? = null
     private var currentChunkPos = 0
@@ -56,12 +71,23 @@ internal class SkeinAttachmentInputStream(
     private var closed = false
 
     init {
+        var copiedKey: ByteArray? = null
+        var copiedHeader: ByteArray? = null
+        var openedRaf: RandomAccessFile? = null
         try {
-            raf.seek(SkatFormat.HEADER_SIZE.toLong())
+            copiedKey = copyKey(fileKey)
+            copiedHeader = SkatFormat.staticHeaderOf(header)
+            openedRaf = openFile(file)
+            val length = openedRaf.length()
+            openedRaf.seek(SkatFormat.HEADER_SIZE.toLong())
+            keyBytes = copiedKey
+            staticHeader = copiedHeader
+            raf = openedRaf
+            fileLength = length
         } catch (t: Throwable) {
-            runCatching { raf.close() }
-            keyBytes.fill(0)
-            staticHeader.fill(0)
+            runCatching { openedRaf?.close() }
+            copiedKey?.fill(0)
+            copiedHeader?.fill(0)
             throw t
         }
     }

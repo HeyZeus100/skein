@@ -41,6 +41,7 @@ import app.skein.core.vault.db.EncryptedDatabaseWithoutKeyException
 import app.skein.core.vault.db.SkeinSQLiteDriver
 import app.skein.core.vault.db.SkeinSQLiteException
 import app.skein.core.vault.db.migrations.MigrateResult
+import app.skein.core.vault.db.migrations.MigrationSqlParser
 import app.skein.core.vault.db.migrations.MigrationStatementSplitter
 import app.skein.core.vault.db.migrations.Migrator
 import app.skein.core.vault.db.migrations.SCHEMA_MIGRATIONS_TABLE_NAME
@@ -590,65 +591,54 @@ public class VaultLifecycle(
         names: MutableSet<String>,
         dependentsOf: MutableMap<String, String>,
     ) {
-        val ddl = stripCommentLines(statement)
-        CREATE_TABLE_REGEX.find(ddl)?.let { names += it.groupValues[1] }
-        CREATE_INDEX_REGEX.find(ddl)?.let { match ->
-            val (indexName, table) = match.destructured
-            names += indexName
-            dependentsOf[indexName] = table
-        }
-        CREATE_TRIGGER_REGEX.find(ddl)?.let { match ->
-            val (triggerName, table) = match.destructured
-            names += triggerName
-            dependentsOf[triggerName] = table
-        }
-        DROP_TABLE_REGEX.find(ddl)?.let { match ->
-            val table = match.groupValues[1]
-            names -= table
-            val cascaded = dependentsOf.filterValues { it == table }.keys
-            names -= cascaded
-            cascaded.forEach { dependentsOf.remove(it) }
-        }
-        DROP_INDEX_REGEX.find(ddl)?.let { match ->
-            names -= match.groupValues[1]
-            dependentsOf.remove(match.groupValues[1])
-        }
-        DROP_TRIGGER_REGEX.find(ddl)?.let { match ->
-            names -= match.groupValues[1]
-            dependentsOf.remove(match.groupValues[1])
-        }
+        replayMigrationStatement(statement, names, dependentsOf)
     }
-
-    /**
-     * Drops every line of [statement] that is (after trimming) a `--`
-     * comment, mirroring `Migrator.migrationWitness`'s identically-named,
-     * identically-motivated helper (skein-hctx) — see [applyStatement]'s
-     * doc for why matching the raw, comment-inclusive text is wrong.
-     */
-    private fun stripCommentLines(statement: String): String =
-        statement
-            .lineSequence()
-            .filter { line -> !line.trimStart().startsWith("--") }
-            .joinToString("\n")
 
     private companion object {
         const val TAG = "VaultLifecycle"
         const val DEFAULT_PERSONA_NAME = "Default"
         const val MIGRATIONS_PATH = "migrations"
         val MIGRATION_VERSION_REGEX = Regex("""(\d+)_[^/]+\.sql""")
-        val CREATE_TABLE_REGEX =
-            Regex("""(?i)CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-        val CREATE_INDEX_REGEX =
-            Regex(
-                """(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?\s+ON\s+["`]?(\w+)["`]?""",
-            )
-        val CREATE_TRIGGER_REGEX =
-            Regex(
-                """(?is)CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?(\w+)["`]?.*?\bON\s+["`]?(\w+)["`]?""",
-            )
-        val DROP_TABLE_REGEX = Regex("""(?i)DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-        val DROP_INDEX_REGEX = Regex("""(?i)DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
-        val DROP_TRIGGER_REGEX = Regex("""(?i)DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?["`]?(\w+)["`]?""")
+    }
+}
+
+/**
+ * Applies a single migration statement to the expected-schema [names] and
+ * [dependentsOf] catalogue using the shared [MigrationSqlParser].
+ */
+internal fun replayMigrationStatement(
+    statement: String,
+    names: MutableSet<String>,
+    dependentsOf: MutableMap<String, String>,
+) {
+    when (val ddl = MigrationSqlParser.parseStatement(statement)) {
+        is MigrationSqlParser.Ddl.CreateTable -> names += ddl.table
+        is MigrationSqlParser.Ddl.CreateVirtualTable -> names += ddl.table
+        is MigrationSqlParser.Ddl.CreateIndex -> {
+            names += ddl.index
+            dependentsOf[ddl.index] = ddl.table
+        }
+        is MigrationSqlParser.Ddl.CreateTrigger -> {
+            names += ddl.trigger
+            dependentsOf[ddl.trigger] = ddl.table
+        }
+        is MigrationSqlParser.Ddl.DropTable -> {
+            names -= ddl.table
+            val cascaded = dependentsOf.filterValues { it == ddl.table }.keys
+            names -= cascaded
+            cascaded.forEach { dependentsOf.remove(it) }
+        }
+        is MigrationSqlParser.Ddl.DropIndex -> {
+            names -= ddl.index
+            dependentsOf.remove(ddl.index)
+        }
+        is MigrationSqlParser.Ddl.DropTrigger -> {
+            names -= ddl.trigger
+            dependentsOf.remove(ddl.trigger)
+        }
+        is MigrationSqlParser.Ddl.AlterTableAddColumn,
+        null,
+        -> Unit
     }
 }
 

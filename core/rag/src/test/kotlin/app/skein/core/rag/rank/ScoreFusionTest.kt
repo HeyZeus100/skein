@@ -300,6 +300,25 @@ class ScoreFusionTest {
     }
 
     @Test
+    fun `personalization rescales Double MAX_VALUE scores before per-document aggregation`() {
+        val personalization =
+            ScoreFusion().personalization(
+                fusedRecall =
+                    linkedMapOf(
+                        1L to Double.MAX_VALUE,
+                        2L to Double.MAX_VALUE,
+                        3L to Double.MAX_VALUE,
+                    ),
+                docByChunk = mapOf(1L to "a", 2L to "a", 3L to "b"),
+            )
+
+        assertThat(personalization.keys).containsExactly("a", "b").inOrder()
+        assertThat(personalization.getValue("a")).isWithin(1e-12).of(2.0 / 3.0)
+        assertThat(personalization.getValue("b")).isWithin(1e-12).of(1.0 / 3.0)
+        assertThat(personalization.values.sum()).isWithin(1e-12).of(1.0)
+    }
+
+    @Test
     fun `RankerConfig rejects finite weights whose sum overflows to Infinity`() {
         val error =
             runCatching {

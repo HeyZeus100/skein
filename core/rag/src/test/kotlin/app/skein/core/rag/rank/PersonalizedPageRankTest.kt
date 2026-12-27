@@ -227,6 +227,38 @@ class PersonalizedPageRankTest {
         assertThat(result.getValue("d")).isWithin(1e-12).of(0.0)
     }
 
+    @Test
+    fun `tiny Double MIN_VALUE edge weights stay finite and match unit-weight topology`() {
+        val tinyEdges =
+            listOf(
+                Edge("a", "b", EdgeKind.WIKILINK, weight = Double.MIN_VALUE, createdAt = 0L),
+                Edge("a", "c", EdgeKind.WIKILINK, weight = Double.MIN_VALUE, createdAt = 0L),
+            )
+        val unitEdges = listOf(edge("a", "b"), edge("a", "c"))
+
+        val tinyResult = PersonalizedPageRank().rank(tinyEdges, mapOf("a" to 1.0))
+        val unitResult = PersonalizedPageRank().rank(unitEdges, mapOf("a" to 1.0))
+
+        for ((node, score) in tinyResult) {
+            assertThat(score.isFinite()).isTrue()
+            assertThat(score).isAtLeast(0.0)
+            assertThat(score).isWithin(1e-12).of(unitResult.getValue(node))
+        }
+        assertThat(tinyResult.values.sum()).isWithin(1e-12).of(1.0)
+    }
+
+    @Test
+    fun `edgeless graph rescales Double MAX_VALUE personalization weights before summing`() {
+        val result =
+            PersonalizedPageRank().rank(
+                emptyList(),
+                mapOf("a" to Double.MAX_VALUE, "b" to Double.MAX_VALUE),
+            )
+
+        assertThat(result.getValue("a")).isWithin(1e-12).of(0.5)
+        assertThat(result.getValue("b")).isWithin(1e-12).of(0.5)
+    }
+
     // ------------------------------------------------------------------
 
     /** `a — b — c`, all WIKILINK (weight 1.0). See the file header. */

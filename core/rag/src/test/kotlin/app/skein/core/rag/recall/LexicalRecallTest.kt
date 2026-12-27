@@ -282,6 +282,28 @@ class LexicalRecallTest {
             }
         }
 
+    @Test
+    fun `mixed negative and positive bm25 scores preserve strict relative ordering`() =
+        runTest {
+            val mixed =
+                FixedBm25IndexStore(
+                    delegate = InMemoryIndexStore(),
+                    fixed =
+                        listOf(
+                            ScoredChunk(chunkId = 1L, score = -2.0),
+                            ScoredChunk(chunkId = 2L, score = -1.0),
+                            ScoredChunk(chunkId = 3L, score = 1.0),
+                        ),
+                )
+
+            val results = LexicalRecall(mixed).recall("anything", k = 3)
+
+            assertThat(results.map { it.chunkId }).containsExactly(3L, 2L, 1L).inOrder()
+            assertThat(results[0].score).isWithin(1e-12).of(1.0)
+            assertThat(results[1].score).isWithin(1e-12).of(1.0 / 3.0)
+            assertThat(results[2].score).isWithin(1e-12).of(0.0)
+        }
+
     // ------------------------------------------------------------------
     // Fixture helpers
     // ------------------------------------------------------------------
