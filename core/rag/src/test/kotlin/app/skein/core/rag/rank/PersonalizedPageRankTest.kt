@@ -201,6 +201,32 @@ class PersonalizedPageRankTest {
         }
     }
 
+    @Test
+    fun `non-finite and non-positive edge weights are ignored instead of poisoning the rank vector`() {
+        val poisonedEdges =
+            path() +
+                listOf(
+                    Edge("a", "b", EdgeKind.WIKILINK, weight = Double.NaN, createdAt = 0L),
+                    Edge("b", "c", EdgeKind.WIKILINK, weight = Double.POSITIVE_INFINITY, createdAt = 0L),
+                    Edge("a", "c", EdgeKind.WIKILINK, weight = Double.NEGATIVE_INFINITY, createdAt = 0L),
+                    Edge("b", "d", EdgeKind.WIKILINK, weight = -2.0, createdAt = 0L),
+                    Edge("c", "d", EdgeKind.WIKILINK, weight = 0.0, createdAt = 0L),
+                )
+
+        val result = PersonalizedPageRank().rank(poisonedEdges, mapOf("a" to 1.0))
+
+        for ((_, score) in result) {
+            assertThat(score.isFinite()).isTrue()
+            assertThat(score).isAtLeast(0.0)
+        }
+        assertThat(result.values.sum()).isWithin(1e-12).of(1.0)
+        val baseline = PersonalizedPageRank().rank(path(), mapOf("a" to 1.0))
+        for (node in baseline.keys) {
+            assertThat(result.getValue(node)).isWithin(1e-12).of(baseline.getValue(node))
+        }
+        assertThat(result.getValue("d")).isWithin(1e-12).of(0.0)
+    }
+
     // ------------------------------------------------------------------
 
     /** `a — b — c`, all WIKILINK (weight 1.0). See the file header. */

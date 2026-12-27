@@ -102,11 +102,24 @@ public class ScoreFusion(
         val perDoc = HashMap<DocId, Double>()
         for ((chunkId, score) in fusedRecall) {
             val docId = docByChunk[chunkId] ?: continue
-            perDoc[docId] = (perDoc[docId] ?: 0.0) + score
+            perDoc[docId] = (perDoc[docId] ?: 0.0) + sanitizePositive(score)
         }
+        var maxDoc = 0.0
         var total = 0.0
-        for (value in perDoc.values) total += value
-        if (total <= 0.0) return emptyMap()
+        for (value in perDoc.values) {
+            if (value > maxDoc) maxDoc = value
+            total += value
+        }
+        if (maxDoc <= 0.0) return emptyMap()
+        if (!total.isFinite()) {
+            total = 0.0
+            for ((docId, value) in perDoc) {
+                val scaled = value / maxDoc
+                perDoc[docId] = scaled
+                total += scaled
+            }
+        }
+        if (total <= 0.0 || !total.isFinite()) return emptyMap()
 
         val out = LinkedHashMap<DocId, Double>(perDoc.size * 2)
         for (docId in perDoc.keys.sorted()) out[docId] = perDoc.getValue(docId) / total
@@ -141,23 +154,31 @@ public class ScoreFusion(
         if (k <= 0 || fusedRecall.isEmpty()) return emptyList()
 
         var maxRecall = 0.0
-        for (value in fusedRecall.values) if (value > maxRecall) maxRecall = value
+        for (value in fusedRecall.values) {
+            val clean = sanitizePositive(value)
+            if (clean > maxRecall) maxRecall = clean
+        }
         var maxPpr = 0.0
         for (chunkId in fusedRecall.keys) {
-            val value = docByChunk[chunkId]?.let { ppr[it] } ?: 0.0
+            val value = sanitizePositive(docByChunk[chunkId]?.let { ppr[it] } ?: 0.0)
             if (value > maxPpr) maxPpr = value
         }
 
         val weightTotal = config.recallWeight + config.pprWeight
         val out = ArrayList<ScoredChunk>(fusedRecall.size)
         for ((chunkId, recall) in fusedRecall) {
-            val normalizedRecall = if (maxRecall > 0.0) recall / maxRecall else 0.0
-            val rawPpr = docByChunk[chunkId]?.let { ppr[it] } ?: 0.0
-            val normalizedPpr = if (maxPpr > 0.0) rawPpr / maxPpr else 0.0
-            val score = (config.recallWeight * normalizedRecall + config.pprWeight * normalizedPpr) / weightTotal
+            val cleanRecall = sanitizePositive(recall)
+            val normalizedRecall = if (maxRecall > 0.0) cleanRecall / maxRecall else 0.0
+            val cleanPpr = sanitizePositive(docByChunk[chunkId]?.let { ppr[it] } ?: 0.0)
+            val normalizedPpr = if (maxPpr > 0.0) cleanPpr / maxPpr else 0.0
+            val score =
+                ((config.recallWeight * normalizedRecall + config.pprWeight * normalizedPpr) / weightTotal)
+                    .coerceIn(0.0, 1.0)
             out += ScoredChunk(chunkId = chunkId, score = score)
         }
         out.sortWith(compareByDescending<ScoredChunk> { it.score }.thenBy { it.chunkId })
         return if (out.size <= k) out else out.subList(0, k).toList()
     }
+
+    private fun sanitizePositive(value: Double): Double = if (value.isFinite() && value > 0.0) value else 0.0
 }

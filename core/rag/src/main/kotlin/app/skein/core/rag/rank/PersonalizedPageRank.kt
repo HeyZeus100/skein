@@ -176,6 +176,7 @@ public class PersonalizedPageRank(
         val degree = IntArray(n)
         var kept = 0
         for (edge in edges) {
+            if (!edge.weight.isFinite() || edge.weight <= 0.0) continue
             val u = indexOf[edge.srcId] ?: continue
             val v = indexOf[edge.dstId] ?: continue
             if (u == v) continue
@@ -190,6 +191,7 @@ public class PersonalizedPageRank(
         val weights = DoubleArray(kept * 2)
         val cursor = offsets.copyOf(n)
         for (edge in edges) {
+            if (!edge.weight.isFinite() || edge.weight <= 0.0) continue
             val u = indexOf[edge.srcId] ?: continue
             val v = indexOf[edge.dstId] ?: continue
             if (u == v) continue
@@ -209,8 +211,19 @@ public class PersonalizedPageRank(
 
         val outWeight = DoubleArray(n)
         for (u in 0 until n) {
+            val from = offsets[u]
+            val to = offsets[u + 1]
             var total = 0.0
-            for (e in offsets[u] until offsets[u + 1]) total += weights[e]
+            for (e in from until to) total += weights[e]
+            if (!total.isFinite() && from < to) {
+                var maxWeight = 0.0
+                for (e in from until to) if (weights[e] > maxWeight) maxWeight = weights[e]
+                total = 0.0
+                for (e in from until to) {
+                    weights[e] /= maxWeight
+                    total += weights[e]
+                }
+            }
             outWeight[u] = total
         }
         return Csr(offsets, targets, weights, outWeight)

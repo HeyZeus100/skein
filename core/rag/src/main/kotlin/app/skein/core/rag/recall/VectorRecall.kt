@@ -89,7 +89,15 @@ public class VectorRecall(
         currentCoroutineContext().ensureActive()
         if (raw.isEmpty()) return emptyList()
 
-        val mapped = raw.map { it.copy(score = (it.score + 1.0) / 2.0) }
+        val mapped =
+            raw.mapNotNull { hit ->
+                if (!hit.score.isFinite()) {
+                    null
+                } else {
+                    hit.copy(score = ((hit.score.coerceIn(-1.0, 1.0) + 1.0) / 2.0).coerceIn(0.0, 1.0))
+                }
+            }
+        if (mapped.isEmpty()) return emptyList()
 
         return mapped
             .sortedWith(compareByDescending<ScoredChunk> { it.score }.thenBy { it.chunkId })

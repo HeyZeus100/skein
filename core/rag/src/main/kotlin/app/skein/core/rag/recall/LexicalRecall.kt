@@ -81,15 +81,21 @@ public class LexicalRecall(
     ): List<ScoredChunk> {
         if (k <= 0) return emptyList()
 
-        val raw = index.bm25(query, k)
+        val raw = index.bm25(query, k).filter { it.score.isFinite() }
         if (raw.isEmpty()) return emptyList()
 
         val maxScore = raw.maxOf { it.score }
         val normalized =
-            if (maxScore == 0.0) {
-                raw.map { it.copy(score = 1.0) }
+            if (maxScore > 0.0) {
+                raw.map { it.copy(score = (it.score.coerceAtLeast(0.0) / maxScore).coerceIn(0.0, 1.0)) }
             } else {
-                raw.map { it.copy(score = it.score / maxScore) }
+                val minScore = raw.minOf { it.score }
+                val span = maxScore - minScore
+                if (span > 0.0 && span.isFinite()) {
+                    raw.map { it.copy(score = ((it.score - minScore) / span).coerceIn(0.0, 1.0)) }
+                } else {
+                    raw.map { it.copy(score = 1.0) }
+                }
             }
 
         return normalized
