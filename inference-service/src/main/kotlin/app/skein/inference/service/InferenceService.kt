@@ -73,6 +73,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.function.BooleanSupplier
 
 private const val TAG = "InferenceService"
@@ -194,6 +195,7 @@ internal class InferenceEngineState(
     private var measuring = false
     private var state: String = EngineState.UNLOADED
     private var lastTokensPerSec: Float = 0f
+    private val nextGenerationId = AtomicLong(0L)
 
     /** One token owns verification, queued native work and publication. */
     private var modelOperation: ModelOperation? = null
@@ -220,6 +222,7 @@ internal class InferenceEngineState(
     )
 
     private class ActiveRequest(
+        val generationId: Long,
         val requestId: Int,
         val callback: IInferenceCallback,
         val epoch: Long,
@@ -470,7 +473,14 @@ internal class InferenceEngineState(
                 return
             }
 
-        val request = ActiveRequest(req.requestId, cb, req.sessionEpoch, model.context)
+        val request =
+            ActiveRequest(
+                generationId = nextGenerationId.incrementAndGet(),
+                requestId = req.requestId,
+                callback = cb,
+                epoch = req.sessionEpoch,
+                context = model.context,
+            )
         synchronized(lock) {
             if (active != null || measuring) {
                 // Only the SECOND request is refused; the first keeps streaming.
@@ -519,6 +529,22 @@ internal class InferenceEngineState(
                 nowNanos = System::nanoTime,
                 tryDeliver = { batch -> send(request, batch) },
             )
+        val utf8 = Utf8Buffer()
+        val held = mutableListOf<Pair<String, Int>>()
+        var promptTokens = 0
+        var generated = 0
+        var ttftMs = 0L
+
+        fun flushPendingAndFinish(flushHeldAndUtf8: Boolean) {
+            if (flushHeldAndUtf8) {
+                held.forEach { (piece, pieceId) -> batcher.offer(piece, pieceId) }
+                held.clear()
+                val tail = utf8.flush()
+                if (tail.isNotEmpty()) batcher.offer(tail, 0)
+            }
+            batcher.finish()
+        }
+
         try {
             // The model may have been unloaded while spill descriptors were read.
             // Check on the worker before touching any handle, not only at admission.
@@ -529,6 +555,7 @@ internal class InferenceEngineState(
             }
             val (layout, tokenized) = formatPrompt(req, model, contents)
             val promptIds = tokenized.ids
+            promptTokens = promptIds.size
             if (req.sampling.maxTokens < 0 ||
                 promptIds.size.toLong() + req.sampling.maxTokens > model.contextLength.toLong()
             ) {
@@ -562,7 +589,7 @@ internal class InferenceEngineState(
             var chunkIndex = 0
             while (index < promptIds.size) {
                 if (request.cancelled.get()) {
-                    complete(request, StopReasons.CANCELLED, promptIds.size, 0, 0L, startedAt)
+                    complete(request, StopReasons.CANCELLED, promptTokens, 0, 0L, startedAt)
                     return
                 }
                 val end = minOf(index + PROMPT_BATCH_TOKENS, promptIds.size)
@@ -584,12 +611,7 @@ internal class InferenceEngineState(
                     seed = req.sampling.seed,
                 )
 
-            val utf8 = Utf8Buffer()
             val stopper = StopStringMatcher(req.sampling.stop)
-            val held = mutableListOf<Pair<String, Int>>()
-
-            var generated = 0
-            var ttftMs = 0L
             var stopReason = StopReasons.LENGTH
 
             while (generated < req.sampling.maxTokens) {
@@ -624,26 +646,21 @@ internal class InferenceEngineState(
                 nPast = backend.decodePrompt(model.context, intArrayOf(id), nPast)
             }
 
-            if (stopReason != StopReasons.STOP_STRING) {
-                held.forEach { (piece, pieceId) -> batcher.offer(piece, pieceId) }
-                val tail = utf8.flush()
-                if (tail.isNotEmpty()) batcher.offer(tail, 0)
-            }
-            batcher.finish()
-            complete(request, stopReason, promptIds.size, generated, ttftMs, startedAt)
+            flushPendingAndFinish(flushHeldAndUtf8 = stopReason != StopReasons.STOP_STRING)
+            complete(request, stopReason, promptTokens, generated, ttftMs, startedAt)
         } catch (e: IllegalStateException) {
             finish(request)
             fail(request.callback, request.requestId, ErrorCodes.codeOf(e) ?: ErrorCode.INTERNAL, "request refused")
         } catch (e: LlamaException) {
             when (e.code) {
                 LlamaErrorCode.CANCELLED -> {
-                    batcher.finish()
-                    complete(request, StopReasons.CANCELLED, 0, 0, 0L, startedAt)
+                    flushPendingAndFinish(flushHeldAndUtf8 = true)
+                    complete(request, StopReasons.CANCELLED, promptTokens, generated, ttftMs, startedAt)
                 }
 
                 LlamaErrorCode.CONTEXT_FULL -> {
-                    batcher.finish()
-                    complete(request, StopReasons.LENGTH, 0, 0, 0L, startedAt)
+                    flushPendingAndFinish(flushHeldAndUtf8 = true)
+                    complete(request, StopReasons.LENGTH, promptTokens, generated, ttftMs, startedAt)
                 }
 
                 LlamaErrorCode.OUT_OF_MEMORY -> {
@@ -1145,14 +1162,14 @@ internal class InferenceEngineState(
                 ttftMs = ttftMs,
                 tokensPerSec = rate,
             )
-        callbacks.deliver { request.callback.onDone(request.requestId, stats) }
+        callbacks.deliverControl { request.callback.onDone(request.requestId, stats) }
     }
 
     private fun send(
         request: ActiveRequest,
         batch: TokenBatch,
     ): Boolean =
-        callbacks.deliverTokens(request.requestId, batch) { delivered ->
+        callbacks.deliverTokens(request.generationId, batch) { delivered ->
             request.callback.onTokens(request.requestId, delivered.pieces, delivered.ids, delivered.dropped)
         }
 
@@ -1161,7 +1178,7 @@ internal class InferenceEngineState(
         requestId: Int,
         code: Int,
         message: String,
-    ) = callbacks.deliver {
+    ) = callbacks.deliverControl {
         try {
             callback.onError(requestId, code, message)
         } catch (e: RemoteException) {

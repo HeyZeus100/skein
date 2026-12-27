@@ -22,8 +22,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * Delivers callback work on its own thread, tracking how much is outstanding
  * and enforcing the bounded oldest-first `onTokens` queue (rule 4).
  *
- * [inFlight] is the number of callbacks accepted (queued or currently
- * executing) and not yet finished, i.e. the exact backlog rule 4 bounds.
+ * [inFlight] counts the bounded token-batch backlog (plus any legacy counted
+ * [deliver] tasks). Terminal control deliveries (`onDone`, `onError`) use
+ * [deliverControl] so they stay strictly FIFO behind queued `onTokens` without
+ * pushing [inFlight] past [TransportRules.MAX_INFLIGHT_TOKEN_BATCHES].
  */
 class CallbackDispatcher(
     private val worker: TaskRunner = InferenceWorker("skein-inference-cb"),
@@ -31,10 +33,11 @@ class CallbackDispatcher(
     private sealed interface Entry {
         class Control(
             val delivery: () -> Unit,
+            val countedInFlight: Boolean,
         ) : Entry
 
         class Tokens(
-            val requestId: Int,
+            val generationId: Long,
             val batch: TokenBatch,
             val deliverBatch: (TokenBatch) -> Unit,
         ) : Entry
@@ -44,12 +47,11 @@ class CallbackDispatcher(
     private val queue = ArrayDeque<Entry>()
     private val pending = AtomicInteger(0)
 
-    /** Callbacks accepted (queued or currently executing) and not yet finished. */
+    /** Token batches (and counted generic deliveries) accepted and not yet finished. */
     val inFlight: Int get() = pending.get()
 
     /**
-     * Queues a non-token control [delivery] (such as `onDone` or `onError`)
-     * for the client.
+     * Queues a counted [delivery] for the client.
      *
      * Failures are swallowed deliberately: every delivery is a `oneway` Binder
      * call to a process we do not control, and a dead or wedged client must not
@@ -59,28 +61,51 @@ class CallbackDispatcher(
      */
     fun deliver(delivery: () -> Unit) {
         synchronized(lock) {
-            queue.addLast(Entry.Control(delivery))
+            queue.addLast(Entry.Control(delivery, countedInFlight = true))
             pending.incrementAndGet()
         }
         worker.post { drainNext() }
     }
 
     /**
-     * Queues an `onTokens` [batch] for [requestId] while strictly respecting
+     * Queues an uncounted terminal control callback (`onDone` or `onError`) in
+     * strict FIFO order behind any previously queued `onTokens` batches without
+     * consuming a token-batch slot from [inFlight].
+     */
+    internal fun deliverControl(delivery: () -> Unit) {
+        synchronized(lock) {
+            queue.addLast(Entry.Control(delivery, countedInFlight = false))
+        }
+        worker.post { drainNext() }
+    }
+
+    /**
+     * Queues an `onTokens` [batch] for [generationId] while strictly respecting
      * [TransportRules.MAX_INFLIGHT_TOKEN_BATCHES].
+     *
+     * [generationId] MUST be unique per generation (never a caller-reusable
+     * numeric `requestId`) so eviction and drop accounting never leak across
+     * requests.
      *
      * When [inFlight] is below the ceiling, [batch] takes a new queue slot and
      * schedules one drain task. When [inFlight] is already at or above the
-     * ceiling, the oldest queued token batch for [requestId] is evicted in
-     * place — carrying both its pieces and its prior `dropped` count forward
-     * onto the newer batch without exceeding the 8-batch ceiling or posting
-     * extra tasks to [worker].
+     * ceiling:
+     * 1. A drop-only report merges into the newest queued batch of
+     *    [generationId], if one exists.
+     * 2. Otherwise, if an older generation holds at least two queued batches,
+     *    its oldest batch is folded into its next queued batch (preserving 100%
+     *    of that generation's drop accounting before its `onDone`) to reclaim a
+     *    slot for [generationId] without cross-request leakage.
+     * 3. Otherwise, the oldest queued batch of [generationId] itself is evicted
+     *    in place, carrying its pieces and prior `dropped` count forward onto
+     *    [batch].
      *
-     * Returns `false` if the queue is at or above the ceiling and no queued
-     * token batch for [requestId] exists to evict.
+     * In all eviction/merge paths, neither [inFlight] nor the scheduled task
+     * count on [worker] increases. Returns `false` only if no slot can be
+     * acquired or reclaimed within the 8-batch ceiling.
      */
     fun deliverTokens(
-        requestId: Int,
+        generationId: Long,
         batch: TokenBatch,
         deliverBatch: (TokenBatch) -> Unit,
     ): Boolean {
@@ -89,19 +114,42 @@ class CallbackDispatcher(
         synchronized(lock) {
             if (TransportRules.shouldDropOldestBatch(pending.get())) {
                 if (batch.pieces.isEmpty()) {
-                    val newestIndex = queue.indexOfLast { it is Entry.Tokens && it.requestId == requestId }
-                    if (newestIndex < 0) return false
-                    val existing = queue[newestIndex] as Entry.Tokens
-                    val merged =
-                        TokenBatch(
-                            pieces = existing.batch.pieces,
-                            ids = existing.batch.ids,
-                            dropped = saturatingAdd(existing.batch.dropped, batch.dropped),
+                    val newestIndex = queue.indexOfLast { it is Entry.Tokens && it.generationId == generationId }
+                    if (newestIndex >= 0) {
+                        val existing = queue[newestIndex] as Entry.Tokens
+                        val merged =
+                            TokenBatch(
+                                pieces = existing.batch.pieces,
+                                ids = existing.batch.ids,
+                                dropped = saturatingAdd(existing.batch.dropped, batch.dropped),
+                            )
+                        queue[newestIndex] = Entry.Tokens(generationId, merged, existing.deliverBatch)
+                        return true
+                    }
+                }
+                val otherPair = findEvictableOtherGenerationPair(excludeGenerationId = generationId)
+                if (otherPair != null) {
+                    val (firstIdx, secondIdx) = otherPair
+                    val evicted = queue[firstIdx] as Entry.Tokens
+                    val successor = queue[secondIdx] as Entry.Tokens
+                    val foldedDropped =
+                        saturatingAdd(
+                            saturatingAdd(evicted.batch.pieces.size, evicted.batch.dropped),
+                            successor.batch.dropped,
                         )
-                    queue[newestIndex] = Entry.Tokens(requestId, merged, existing.deliverBatch)
+                    val updatedSuccessor =
+                        TokenBatch(
+                            pieces = successor.batch.pieces,
+                            ids = successor.batch.ids,
+                            dropped = foldedDropped,
+                        )
+                    queue[secondIdx] = Entry.Tokens(successor.generationId, updatedSuccessor, successor.deliverBatch)
+                    queue.removeAt(firstIdx)
+                    queue.addLast(Entry.Tokens(generationId, batch, deliverBatch))
                     return true
                 }
-                val oldestIndex = queue.indexOfFirst { it is Entry.Tokens && it.requestId == requestId }
+                if (batch.pieces.isEmpty()) return false
+                val oldestIndex = queue.indexOfFirst { it is Entry.Tokens && it.generationId == generationId }
                 if (oldestIndex < 0) return false
                 val evicted = queue.removeAt(oldestIndex) as Entry.Tokens
                 val carriedDropped =
@@ -115,10 +163,10 @@ class CallbackDispatcher(
                         ids = batch.ids,
                         dropped = carriedDropped,
                     )
-                queue.addLast(Entry.Tokens(requestId, replacement, deliverBatch))
+                queue.addLast(Entry.Tokens(generationId, replacement, deliverBatch))
                 scheduleDrain = false
             } else {
-                queue.addLast(Entry.Tokens(requestId, batch, deliverBatch))
+                queue.addLast(Entry.Tokens(generationId, batch, deliverBatch))
                 pending.incrementAndGet()
                 scheduleDrain = true
             }
@@ -127,6 +175,26 @@ class CallbackDispatcher(
             worker.post { drainNext() }
         }
         return true
+    }
+
+    /**
+     * Finds the oldest queued generation other than [excludeGenerationId] that
+     * has at least two queued [Entry.Tokens] entries, returning their indices
+     * `(oldestIdx, nextIdx)` so the oldest can be folded into the next without
+     * losing drop accounting for that generation.
+     */
+    private fun findEvictableOtherGenerationPair(excludeGenerationId: Long): Pair<Int, Int>? {
+        val firstByGen = HashMap<Long, Int>()
+        for (i in queue.indices) {
+            val entry = queue[i] as? Entry.Tokens ?: continue
+            if (entry.generationId == excludeGenerationId) continue
+            val first = firstByGen[entry.generationId]
+            if (first != null) {
+                return first to i
+            }
+            firstByGen[entry.generationId] = i
+        }
+        return null
     }
 
     private fun drainNext() {
@@ -145,7 +213,14 @@ class CallbackDispatcher(
             @Suppress("UNUSED_EXPRESSION")
             e
         } finally {
-            pending.decrementAndGet()
+            val decrementsInFlight =
+                when (entry) {
+                    is Entry.Tokens -> true
+                    is Entry.Control -> entry.countedInFlight
+                }
+            if (decrementsInFlight) {
+                pending.decrementAndGet()
+            }
         }
     }
 

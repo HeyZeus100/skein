@@ -487,8 +487,8 @@ class InferenceEngineStateTest {
             }
 
         queuedEngine.generate(generateRequest(maxTokens = 4), cb)
-        // Before drain, queuedCallbacks holds at most 8 pre-done callbacks plus the single onDone.
-        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1)
+        // Strict 8-batch ceiling holds even after terminal onDone is queued.
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
         assertThat(maxInFlightBeforeDone).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
         queuedRunner.drain()
 
@@ -594,9 +594,10 @@ class InferenceEngineStateTest {
             }
 
         queuedEngine.generate(generateRequest(maxTokens = totalTokens + 1), cb)
-        // At most 8 token batches plus 1 terminal onDone are ever queued.
+        // Strict 8-batch ceiling holds throughout generation and after onDone is queued.
         assertThat(maxInFlightDuringGeneration).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
-        assertThat(queuedCallbacks.inFlight).isEqualTo(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        assertThat(queuedCallbacks.inFlight).isEqualTo(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
         queuedRunner.drain()
 
         assertThat(recorder.tokenBatches).hasSize(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
@@ -608,6 +609,314 @@ class InferenceEngineStateTest {
         assertThat(deliveredPieces.first()).isEqualTo("t33")
         assertThat(deliveredPieces.last()).isEqualTo("t$totalTokens")
         assertThat(events.last()).isEqualTo("done(EOS)")
+    }
+
+    @Test
+    fun `reused requestId on a subsequent generation does not evict or inherit drops from a prior stalled request`() {
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+
+        val req1Tokens = (TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1) * TransportRules.TOKEN_BATCH_MAX_TOKENS + 1
+        val req2Tokens = 2
+        var currentLimit = req1Tokens
+        var step = 0
+        val twoRequestBackend =
+            object : FakeLlamaBackend() {
+                override fun kvClear(ctx: Long) {
+                    super.kvClear(ctx)
+                    step = 0
+                }
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = token > currentLimit
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray = "t$id".toByteArray(Charsets.UTF_8)
+            }
+
+        val queuedEngine = InferenceEngineState(twoRequestBackend, InlineTaskRunner(), queuedCallbacks)
+        queuedEngine.onSessionUnlocked(epoch)
+        queuedEngine.load(loadRequest())
+
+        val cb1 = RecordingCallback()
+        queuedEngine.generate(generateRequest(requestId = 1, maxTokens = req1Tokens + 1), cb1)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        // Second client reuses requestId = 1 while request 1's 8 batches are still stalled.
+        currentLimit = req2Tokens
+        val cb2 = RecordingCallback()
+        queuedEngine.generate(generateRequest(requestId = 1, maxTokens = req2Tokens + 1), cb2)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        queuedRunner.drain()
+
+        val cb1Delivered = cb1.tokenBatches.sumOf { it.size }
+        val cb1Dropped = cb1.droppedCounts.sum()
+        assertThat(cb1Delivered + cb1Dropped).isEqualTo(req1Tokens)
+        assertThat(cb1.done).hasSize(1)
+
+        val cb2Delivered = cb2.tokenBatches.flatMap { it.toList() }
+        val cb2Dropped = cb2.droppedCounts.sum()
+        assertThat(cb2Delivered).containsExactly("t1", "t2").inOrder()
+        assertThat(cb2Dropped).isEqualTo(0)
+        assertThat(cb2.done).hasSize(1)
+    }
+
+    @Test
+    fun `different requestId on a subsequent generation is not starved by a prior stalled request`() {
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+
+        val req1Tokens = (TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1) * TransportRules.TOKEN_BATCH_MAX_TOKENS + 1
+        val req2Tokens = 2
+        var currentLimit = req1Tokens
+        var step = 0
+        val twoRequestBackend =
+            object : FakeLlamaBackend() {
+                override fun kvClear(ctx: Long) {
+                    super.kvClear(ctx)
+                    step = 0
+                }
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = token > currentLimit
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray = "t$id".toByteArray(Charsets.UTF_8)
+            }
+
+        val queuedEngine = InferenceEngineState(twoRequestBackend, InlineTaskRunner(), queuedCallbacks)
+        queuedEngine.onSessionUnlocked(epoch)
+        queuedEngine.load(loadRequest())
+
+        val cb1 = RecordingCallback()
+        queuedEngine.generate(generateRequest(requestId = 1, maxTokens = req1Tokens + 1), cb1)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        // Second request uses a different requestId = 2 while request 1's 8 batches are still stalled.
+        currentLimit = req2Tokens
+        val cb2 = RecordingCallback()
+        queuedEngine.generate(generateRequest(requestId = 2, maxTokens = req2Tokens + 1), cb2)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        queuedRunner.drain()
+
+        val cb1Delivered = cb1.tokenBatches.sumOf { it.size }
+        val cb1Dropped = cb1.droppedCounts.sum()
+        assertThat(cb1Delivered + cb1Dropped).isEqualTo(req1Tokens)
+        assertThat(cb1.done).hasSize(1)
+
+        val cb2Delivered = cb2.tokenBatches.flatMap { it.toList() }
+        val cb2Dropped = cb2.droppedCounts.sum()
+        assertThat(cb2Delivered).containsExactly("t1", "t2").inOrder()
+        assertThat(cb2Dropped).isEqualTo(0)
+        assertThat(cb2.done).hasSize(1)
+    }
+
+    @Test
+    fun `native cancellation with partial stop-string match flushes held tokens and reports generated count`() {
+        val totalTokens = (TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1) * TransportRules.TOKEN_BATCH_MAX_TOKENS + 1
+        val cancelOnPartialStop =
+            object : FakeLlamaBackend() {
+                private var step = 0
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = false
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray =
+                    if (id == totalTokens) {
+                        "<EN".toByteArray(Charsets.UTF_8)
+                    } else {
+                        "t$id".toByteArray(Charsets.UTF_8)
+                    }
+
+                override fun decodePrompt(
+                    ctx: Long,
+                    tokens: IntArray,
+                    nPast: Int,
+                ): Int {
+                    if (tokens.size == 1 && tokens[0] == totalTokens) {
+                        throw LlamaException(LlamaErrorCode.CANCELLED, "aborted during decode")
+                    }
+                    return super.decodePrompt(ctx, tokens, nPast)
+                }
+            }
+
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+        val cancelEngine = InferenceEngineState(cancelOnPartialStop, InlineTaskRunner(), queuedCallbacks)
+        cancelEngine.onSessionUnlocked(epoch)
+        cancelEngine.load(loadRequest())
+
+        val cb = RecordingCallback()
+        cancelEngine.generate(generateRequest(maxTokens = totalTokens + 5, stop = listOf("<END>")), cb)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        queuedRunner.drain()
+
+        val deliveredPieces = cb.tokenBatches.flatMap { it.toList() }
+        val totalDropped = cb.droppedCounts.sum()
+        assertThat(deliveredPieces.size + totalDropped).isEqualTo(totalTokens)
+        assertThat(deliveredPieces.last()).isEqualTo("<EN")
+        val stats = cb.done.single().second
+        assertThat(stats.stopReason).isEqualTo("CANCELLED")
+        assertThat(stats.generatedTokens).isEqualTo(totalTokens)
+        assertThat(stats.promptTokens).isGreaterThan(0)
+    }
+
+    @Test
+    fun `native context full with partial stop-string match flushes held tokens and reports generated count`() {
+        val totalTokens = (TransportRules.MAX_INFLIGHT_TOKEN_BATCHES + 1) * TransportRules.TOKEN_BATCH_MAX_TOKENS + 1
+        val contextFullOnPartialStop =
+            object : FakeLlamaBackend() {
+                private var step = 0
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = false
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray =
+                    if (id == totalTokens) {
+                        "<EN".toByteArray(Charsets.UTF_8)
+                    } else {
+                        "t$id".toByteArray(Charsets.UTF_8)
+                    }
+
+                override fun decodePrompt(
+                    ctx: Long,
+                    tokens: IntArray,
+                    nPast: Int,
+                ): Int {
+                    if (tokens.size == 1 && tokens[0] == totalTokens) {
+                        throw LlamaException(LlamaErrorCode.CONTEXT_FULL, "kv cache full")
+                    }
+                    return super.decodePrompt(ctx, tokens, nPast)
+                }
+            }
+
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+        val ctxFullEngine = InferenceEngineState(contextFullOnPartialStop, InlineTaskRunner(), queuedCallbacks)
+        ctxFullEngine.onSessionUnlocked(epoch)
+        ctxFullEngine.load(loadRequest())
+
+        val cb = RecordingCallback()
+        ctxFullEngine.generate(generateRequest(maxTokens = totalTokens + 5, stop = listOf("<END>")), cb)
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        queuedRunner.drain()
+
+        val deliveredPieces = cb.tokenBatches.flatMap { it.toList() }
+        val totalDropped = cb.droppedCounts.sum()
+        assertThat(deliveredPieces.size + totalDropped).isEqualTo(totalTokens)
+        assertThat(deliveredPieces.last()).isEqualTo("<EN")
+        val stats = cb.done.single().second
+        assertThat(stats.stopReason).isEqualTo("LENGTH")
+        assertThat(stats.generatedTokens).isEqualTo(totalTokens)
+        assertThat(stats.promptTokens).isGreaterThan(0)
     }
 
     @Test

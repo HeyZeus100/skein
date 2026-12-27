@@ -77,12 +77,24 @@ class TokenBatcher private constructor(
     var droppedPieces: Int = 0
         private set
 
-    /** Adds one token's text, flushing before appending if adding it would exceed the byte cap. */
+    /**
+     * Adds one token's text, flushing buffered pieces first if appending would
+     * exceed [TransportRules.TOKEN_BATCH_MAX_BYTES]. A single piece whose own
+     * encoded size exceeds [TransportRules.TOKEN_BATCH_MAX_BYTES] is shed
+     * (incrementing [droppedPieces]) so no emitted batch ever exceeds 16 KiB.
+     */
     fun offer(
         piece: String,
         id: Int,
     ) {
         val pieceBytes = piece.length.toLong() * 2L + ID_BYTES
+        if (pieceBytes > TransportRules.TOKEN_BATCH_MAX_BYTES) {
+            if (pieces.isNotEmpty()) {
+                flush()
+            }
+            droppedPieces = saturatingAdd(droppedPieces, 1)
+            return
+        }
         if (pieces.isNotEmpty() && bytes + pieceBytes > TransportRules.TOKEN_BATCH_MAX_BYTES) {
             flush()
         }
@@ -123,8 +135,15 @@ class TokenBatcher private constructor(
      * under the bounded backpressure policy and, if shed pieces remain
      * unreported afterward, reports them only when delivery stays within
      * [TransportRules.MAX_INFLIGHT_TOKEN_BATCHES].
+     *
+     * Returns `true` iff all buffered pieces and [droppedPieces] were delivered
+     * (`droppedPieces == 0`), or `false` if the transport remained saturated
+     * with no eviction path (for example the legacy 3-argument constructor at
+     * the 8-batch ceiling). Callers requiring guaranteed terminal drop delivery
+     * under a full queue should construct via [withBoundedDelivery] backed by
+     * [CallbackDispatcher.deliverTokens].
      */
-    fun finish() {
+    fun finish(): Boolean {
         flush()
         if (droppedPieces > 0) {
             val report = TokenBatch(emptyArray(), IntArray(0), droppedPieces)
@@ -132,6 +151,7 @@ class TokenBatcher private constructor(
                 droppedPieces = 0
             }
         }
+        return droppedPieces == 0
     }
 
     private fun reset() {
