@@ -79,6 +79,7 @@ public class ThermalGovernorCore
         // a large negative number), which would make the very first poll
         // after activate() look "too recent" and get skipped.
         private var lastPollMillis: Long? = null
+        private var pauseStartedMillis: Long? = null
         private var loggedUnsupportedOnce = false
         private var statusSubscription: AutoCloseable? = null
 
@@ -97,10 +98,13 @@ public class ThermalGovernorCore
                 if (activeCount.getAndIncrement() == 0) {
                     // Force the very next tick() to actually poll, regardless
                     // of how recently (in a prior activation) we last polled.
-                    // Seed conservatively at Nominal (index 0) — the first
-                    // tick() polls headroomSource for real and re-derives it.
+                    // Preserve `currentIndex` while `Paused` so post-pause
+                    // hysteresis still evaluates from the Paused entry's own
+                    // index after a deactivate()/activate() cycle.
                     lastPollMillis = null
-                    currentIndex = 0
+                    if (_state.value !is ThermalState.Paused) {
+                        currentIndex = 0
+                    }
                     statusSubscription = statusSource.addListener { onStatusChanged() }
                 }
             }
@@ -141,31 +145,40 @@ public class ThermalGovernorCore
         }
 
         private fun evaluateIfDue(forced: Boolean) {
-            if (!isActive) return
-            val now = clock.millis()
-            val last = lastPollMillis
-            if (!forced && last != null && now - last < MIN_POLL_INTERVAL_MILLIS) return
-            lastPollMillis = now
-
-            val cur = _state.value
-            if (cur is ThermalState.Paused && now < cur.untilMs) {
-                // Hard floor — hold until expiry, see class KDoc.
-                return
-            }
-
-            val headroom = headroomSource.headroomNow()
-            if (headroom.isNaN()) {
-                if (!loggedUnsupportedOnce) {
-                    loggedUnsupportedOnce = true
-                    onUnsupportedHeadroom()
+            synchronized(transitionLock) {
+                if (!isActive) return
+                val now = clock.millis()
+                val last = lastPollMillis
+                val pausedAt = pauseStartedMillis
+                val backwardSkew = (last != null && now < last) || (pausedAt != null && now < pausedAt)
+                val cur = _state.value
+                if (cur is ThermalState.Paused && now < cur.untilMs && !backwardSkew) {
+                    // Hard floor — hold until expiry, see class KDoc.
+                    return
                 }
-                currentIndex = 0
-                _state.value = ThermalState.Nominal
-                return
-            }
 
-            currentIndex = table.nextIndex(headroom, currentIndex)
-            _state.value = table.entries[currentIndex].action.toThermalState(now)
+                if (!forced && !backwardSkew && last != null && (now - last) in 0L until MIN_POLL_INTERVAL_MILLIS) {
+                    return
+                }
+                lastPollMillis = now
+
+                val headroom = headroomSource.headroomNow()
+                if (headroom.isNaN()) {
+                    if (!loggedUnsupportedOnce) {
+                        loggedUnsupportedOnce = true
+                        onUnsupportedHeadroom()
+                    }
+                    currentIndex = 0
+                    pauseStartedMillis = null
+                    _state.value = ThermalState.Nominal
+                    return
+                }
+
+                currentIndex = table.nextIndex(headroom, currentIndex)
+                val nextState = table.entries[currentIndex].action.toThermalState(now)
+                pauseStartedMillis = if (nextState is ThermalState.Paused) now else null
+                _state.value = nextState
+            }
         }
 
         public companion object {

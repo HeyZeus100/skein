@@ -174,7 +174,8 @@ public object GgufPreCheck {
 
         for (i in 0 until kvCount) {
             val keyLength =
-                cursor.readCount(wide) ?: return exhaustedOrRefuse(GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
+                cursor.readCount(wide)
+                    ?: return exhaustedOrRefuse(cursor.lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
             if (keyLength < 0 || keyLength > MAX_KEY_LENGTH) {
                 return refuse(GgufPreCheckResult.Reason.KEY_TOO_LONG)
             }
@@ -183,7 +184,8 @@ public object GgufPreCheck {
                     ?: return exhaustedOrRefuse(cursor.lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
 
             val valueType =
-                cursor.readU32() ?: return exhaustedOrRefuse(GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
+                cursor.readU32()
+                    ?: return exhaustedOrRefuse(cursor.lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
 
             when (key) {
                 KEY_ARCHITECTURE -> {
@@ -226,21 +228,29 @@ public object GgufPreCheck {
         var lastRefusal: GgufPreCheckResult.Reason? = null
 
         fun readU32(): Long? {
-            if (buffer.remaining() < 4) return null
+            val refusal = checkSpan(4L)
+            if (refusal != null) {
+                lastRefusal = refusal
+                return null
+            }
             val value = buffer.int.toLong() and 0xFFFF_FFFFL
             absolutePosition += 4
             return value
         }
 
         fun readU64(): Long? {
-            if (buffer.remaining() < 8) return null
+            val refusal = checkSpan(8L)
+            if (refusal != null) {
+                lastRefusal = refusal
+                return null
+            }
             val raw = buffer.long
             absolutePosition += 8
-            // A real GGUF's length/count fields never legitimately set the
-            // sign bit (that would mean an exabyte-scale value); treat it
-            // as certainly larger than any real file rather than let it
-            // read as a negative Kotlin Long.
-            return if (raw < 0) null else raw
+            // Return the raw 64-bit bits intact: a negative Kotlin Long means
+            // u64 >= 2^63, which callers explicitly reject via `< 0` bounds
+            // checks (or `checkSpan`'s `LENGTH_EXCEEDS_FILE`) rather than
+            // mistaking it for `PREFIX_EXHAUSTED`.
+            return raw
         }
 
         /** Reads a count/length field at the version-appropriate width. */
@@ -271,8 +281,11 @@ public object GgufPreCheck {
         /** `null` when [length] bytes may safely be consumed from here. */
         private fun checkSpan(length: Long): GgufPreCheckResult.Reason? {
             if (length < 0) return GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
-            if (absolutePosition + length > totalSizeBytes) return GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
-            if (length > buffer.remaining()) return GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
+            val remainingInFile = totalSizeBytes - absolutePosition
+            if (remainingInFile < 0 || length > remainingInFile) {
+                return GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
+            }
+            if (length > buffer.remaining().toLong()) return GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
             return null
         }
 
@@ -285,10 +298,17 @@ public object GgufPreCheck {
                 val refusal = skipValue(valueType, wide)
                 return null to refusal
             }
-            val length = readCount(wide) ?: return null to GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
+            val length =
+                readCount(wide) ?: return null to (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
+            if (length < 0) return null to GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
             if (length > MAX_KEY_LENGTH) {
-                val refusal = skipSpan(length) ?: GgufPreCheckResult.Reason.KEY_TOO_LONG
-                return null to refusal
+                val refusal = checkSpan(length)
+                return null to
+                    if (refusal == GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE) {
+                        GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
+                    } else {
+                        GgufPreCheckResult.Reason.KEY_TOO_LONG
+                    }
             }
             val text =
                 readAsciiOrRefuse(length) ?: return null to (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
@@ -305,8 +325,8 @@ public object GgufPreCheck {
                 val refusal = skipValue(valueType, wide)
                 return null to refusal
             }
-            if (width > buffer.remaining()) return null to GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
-            if (absolutePosition + width > totalSizeBytes) return null to GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE
+            val refusal = checkSpan(width.toLong())
+            if (refusal != null) return null to refusal
             val value =
                 when (width) {
                     1 -> buffer.get().toLong() and 0xFFL
@@ -328,7 +348,8 @@ public object GgufPreCheck {
 
             return when (valueType) {
                 TYPE_STRING -> {
-                    val length = readCount(wide) ?: return GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
+                    val length =
+                        readCount(wide) ?: return (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
                     skipSpan(length)
                 }
                 TYPE_ARRAY -> skipArray(wide)
@@ -337,10 +358,12 @@ public object GgufPreCheck {
         }
 
         private fun skipArray(wide: Boolean): GgufPreCheckResult.Reason? {
-            val elementType = readU32()?.toInt() ?: return GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
+            val elementType =
+                readU32()?.toInt() ?: return (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
             if (elementType == TYPE_ARRAY) return GgufPreCheckResult.Reason.NESTED_ARRAY
 
-            val arrayLength = readCount(wide) ?: return GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
+            val arrayLength =
+                readCount(wide) ?: return (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
             if (arrayLength < 0 || arrayLength > MAX_ARRAY_COUNT) {
                 return GgufPreCheckResult.Reason.ARRAY_COUNT_OUT_OF_BOUNDS
             }
@@ -359,7 +382,8 @@ public object GgufPreCheck {
             // is still bounds-checked, so this loop cannot run past the
             // buffer it is already reading from.
             for (i in 0 until arrayLength) {
-                val elementLength = readCount(wide) ?: return GgufPreCheckResult.Reason.PREFIX_EXHAUSTED
+                val elementLength =
+                    readCount(wide) ?: return (lastRefusal ?: GgufPreCheckResult.Reason.PREFIX_EXHAUSTED)
                 val refusal = skipSpan(elementLength)
                 if (refusal != null) return refusal
             }

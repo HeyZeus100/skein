@@ -45,7 +45,24 @@ class ChunkerTest {
 
         val chunks = chunker.chunk(body)
 
-        assertThat(chunks.single().text).isEqualTo("Actual body content here.")
+        val single = chunks.single()
+        assertThat(single.text).isEqualTo("Actual body content here.")
+        assertThat(body.substring(single.start, single.end)).isEqualTo(single.text)
+    }
+
+    @Test
+    fun frontmatterOffsetsMatchOriginalBodySubstringAcrossMultipleChunks() {
+        val frontmatter = "---\ntitle: Multi-chunk note\ntags: [alpha, beta]\n---\n"
+        val body = frontmatter + eightParagraphNote()
+        val budgetedChunker = Chunker(nomic, targetTokens = 512, overlapTokens = 64)
+
+        val chunks = budgetedChunker.chunk(body)
+
+        assertThat(chunks.size).isAtLeast(2)
+        assertThat(chunks.first().start).isAtLeast(frontmatter.length)
+        for (c in chunks) {
+            assertThat(body.substring(c.start, c.end)).isEqualTo(c.text)
+        }
     }
 
     // ------------------------------------------------------------- offsets

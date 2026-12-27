@@ -66,13 +66,14 @@ public class Chunker(
      * `chunk.text` is exactly `bodyMd.substring(chunk.start, chunk.end)`.
      */
     public fun chunk(bodyMd: String): List<Chunk> {
-        val body = stripFrontmatter(bodyMd)
+        val baseOffset = frontmatterEndOffset(bodyMd)
+        val body = if (baseOffset == 0) bodyMd else bodyMd.substring(baseOffset)
         if (body.isBlank()) return emptyList()
 
         val units = buildUnits(body)
         if (units.isEmpty()) return emptyList()
 
-        return pack(body, units)
+        return pack(body, units, baseOffset)
     }
 
     // ------------------------------------------------------------- units
@@ -231,6 +232,7 @@ public class Chunker(
     private fun pack(
         body: String,
         units: List<UnitSpan>,
+        baseOffset: Int,
     ): List<Chunk> {
         val chunks = ArrayList<Chunk>()
         var chunkUnits = ArrayList<UnitSpan>()
@@ -255,8 +257,8 @@ public class Chunker(
                     ord = chunks.size,
                     headingBreadcrumb = breadcrumb,
                     text = text,
-                    start = start,
-                    end = end,
+                    start = baseOffset + start,
+                    end = baseOffset + end,
                     tokenCount = tokenizer.countTokens(embed(breadcrumb, text)),
                 )
         }
@@ -329,25 +331,25 @@ public class Chunker(
 
     // --------------------------------------------------------- frontmatter
 
-    /** Strips a leading `---`/`---` frontmatter block, if [raw] starts with one. Otherwise returns [raw] unchanged. */
-    private fun stripFrontmatter(raw: String): String {
+    /** Returns the char offset immediately after a leading `---`/`---` frontmatter block, or 0 if none is present. */
+    private fun frontmatterEndOffset(raw: String): Int {
         var start = 0
         while (start < raw.length && raw[start] == ' ') start++
-        if (start >= raw.length || !raw.startsWith("---", start)) return raw
+        if (start >= raw.length || !raw.startsWith("---", start)) return 0
         val markerEnd = start + 3
         val firstLineEnd = raw.indexOf('\n', markerEnd).let { if (it < 0) raw.length else it }
-        if (raw.substring(markerEnd, firstLineEnd).isNotBlank()) return raw
+        if (raw.substring(markerEnd, firstLineEnd).isNotBlank()) return 0
 
         var lineStart = firstLineEnd + 1
         while (lineStart <= raw.length) {
             val lineEnd = raw.indexOf('\n', lineStart).let { if (it < 0) raw.length else it }
             if (raw.substring(lineStart, lineEnd).trim() == "---") {
-                return raw.substring((lineEnd + 1).coerceAtMost(raw.length))
+                return (lineEnd + 1).coerceAtMost(raw.length)
             }
-            if (lineEnd >= raw.length) return raw
+            if (lineEnd >= raw.length) return 0
             lineStart = lineEnd + 1
         }
-        return raw
+        return 0
     }
 
     public companion object {

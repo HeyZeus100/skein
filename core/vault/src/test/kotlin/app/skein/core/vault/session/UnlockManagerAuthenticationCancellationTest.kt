@@ -1,6 +1,7 @@
 package app.skein.core.vault.session
 
 import app.skein.core.model.AuthorizationToken
+import app.skein.core.vault.key.RewrapResult
 import app.skein.core.vault.key.UnlockResult
 import app.skein.core.vault.key.VaultKeyProvider
 import com.google.common.truth.Truth.assertThat
@@ -157,6 +158,86 @@ class UnlockManagerAuthenticationCancellationTest {
             assertThat(first.await()).isEqualTo(UnlockOutcome.Success(token))
             assertThat(second.await()).isEqualTo(UnlockOutcome.Coalesced(UnlockOutcome.Success(token)))
             assertThat(calls).isEqualTo(1)
+        }
+
+    @Test
+    fun `lock wins over noncooperative late recovery without publishing any authorization`() =
+        runTest {
+            val provider = FakeVaultKeyProvider()
+            val manager = UnlockManager(provider)
+            manager.unlockWith(VaultKeyProvider.Factor.BIOMETRIC) {
+                UnlockResult.KeyPermanentlyInvalidated(VaultKeyProvider.Factor.BIOMETRIC)
+            }
+            val states = mutableListOf<UnlockState>()
+            val tokens = mutableListOf<AuthorizationToken?>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { manager.state.collect { states += it } }
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                manager.authorizationToken.collect { tokens += it }
+            }
+            val observer = RecordingObserver(manager)
+            manager.addLockObserver(observer)
+            val release = CompletableDeferred<Unit>()
+            val candidate = ByteArray(32) { 6 }
+
+            val attempt =
+                async {
+                    manager.recoverAndRewrapWith {
+                        withContext(NonCancellable) {
+                            release.await()
+                            provider.master = candidate
+                            RewrapResult.Success(newKeyVersion = 2)
+                        }
+                    }
+                }
+            runCurrent()
+            val locking = async { manager.lockAndAwait(LockReason.USER_REQUESTED) }
+            runCurrent()
+            release.complete(Unit)
+
+            assertThat(attempt.await()).isEqualTo(RecoveryOutcome.UserCancelled)
+            locking.await()
+            assertThat(states.filterIsInstance<UnlockState.Unlocked>()).isEmpty()
+            assertThat(tokens.filterNotNull()).isEmpty()
+            assertThat(observer.unlocked).isEmpty()
+            assertThat(manager.state.value).isEqualTo(UnlockState.Locked)
+            assertThat(provider.currentKey()).isNull()
+            assertThat(candidate.toList()).containsExactlyElementsIn(List(32) { 0.toByte() })
+        }
+
+    @Test
+    fun `caller cancellation during recovery discards late recovered key and keeps RecoveryRequired`() =
+        runTest {
+            val provider = FakeVaultKeyProvider()
+            val manager = UnlockManager(provider)
+            manager.unlockWith(VaultKeyProvider.Factor.BIOMETRIC) {
+                UnlockResult.KeyPermanentlyInvalidated(VaultKeyProvider.Factor.BIOMETRIC)
+            }
+            val observer = RecordingObserver(manager)
+            manager.addLockObserver(observer)
+            val release = CompletableDeferred<Unit>()
+            val candidate = ByteArray(32) { 7 }
+
+            val attempt =
+                async {
+                    manager.recoverAndRewrapWith {
+                        withContext(NonCancellable) {
+                            release.await()
+                            provider.master = candidate
+                            RewrapResult.Success(newKeyVersion = 2)
+                        }
+                    }
+                }
+            runCurrent()
+            attempt.cancel()
+            release.complete(Unit)
+            attempt.join()
+
+            assertThat(attempt.isCancelled).isTrue()
+            assertThat(manager.state.value).isEqualTo(UnlockState.RecoveryRequired)
+            assertThat(manager.authorizationToken.value).isNull()
+            assertThat(provider.currentKey()).isNull()
+            assertThat(candidate.toList()).containsExactlyElementsIn(List(32) { 0.toByte() })
+            assertThat(observer.unlocked).isEmpty()
         }
 
     private class RecordingObserver(

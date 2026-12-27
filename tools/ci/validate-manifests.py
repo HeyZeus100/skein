@@ -46,6 +46,48 @@ FIXTURE_DIR = ROOT / "core/inference/src/test/resources/manifests"
 JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 
 
+def _json_equals(a, b):
+    """Type-strict JSON equality (rejects Python's 2.0 == 2 and True == 1)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_json_equals(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_json_equals(a[k], b[k]) for k in a)
+    return a == b
+
+
+def _pattern_for_python(pattern):
+    """Translate ECMA-262 anchors so `$` matches true end-of-string (`\\Z`), never before trailing `\\n`."""
+    out = []
+    in_class = False
+    escaped = False
+    for ch in pattern:
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            escaped = True
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            out.append(ch)
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+        elif ch == "^":
+            out.append(r"\A")
+        elif ch == "$":
+            out.append(r"\Z")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def check(node, schema, path, errors):
     """Append a message to `errors` for each way `node` violates `schema`.
 
@@ -57,17 +99,16 @@ def check(node, schema, path, errors):
     expected = schema.get("type")
     if expected is not None:
         want = JSON_TYPES[expected]
-        # bool is a subclass of int in Python; JSON says they are distinct.
-        ok = isinstance(node, want) and not (isinstance(node, bool) and expected == "integer")
-        if not ok:
+        # Exact type check: rejects bool for integer and float for integer.
+        if type(node) is not want:
             errors.append("%s: expected %s" % (path, expected))
             return
-    if "const" in schema and node != schema["const"]:
+    if "const" in schema and not _json_equals(node, schema["const"]):
         errors.append("%s: must be %r" % (path, schema["const"]))
-    if "enum" in schema and node not in schema["enum"]:
+    if "enum" in schema and not any(_json_equals(node, item) for item in schema["enum"]):
         errors.append("%s: %r is not one of %s" % (path, node, schema["enum"]))
     if isinstance(node, str):
-        if "pattern" in schema and not re.search(schema["pattern"], node):
+        if "pattern" in schema and not re.search(_pattern_for_python(schema["pattern"]), node):
             errors.append("%s: %r does not match %s" % (path, node, schema["pattern"]))
         if len(node) < schema.get("minLength", 0):
             errors.append("%s: shorter than minLength" % path)
@@ -76,6 +117,8 @@ def check(node, schema, path, errors):
     if isinstance(node, int) and not isinstance(node, bool):
         if "minimum" in schema and node < schema["minimum"]:
             errors.append("%s: below minimum %s" % (path, schema["minimum"]))
+        if "maximum" in schema and node > schema["maximum"]:
+            errors.append("%s: above maximum %s" % (path, schema["maximum"]))
     if isinstance(node, list):
         if len(node) < schema.get("minItems", 0):
             errors.append("%s: fewer than minItems" % path)

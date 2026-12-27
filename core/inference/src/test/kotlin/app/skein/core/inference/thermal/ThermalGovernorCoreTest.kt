@@ -324,4 +324,139 @@ class ThermalGovernorCoreTest {
         val renewed = h.core.state.value as ThermalState.Paused
         assertThat(renewed.untilMs).isGreaterThan(firstDeadline)
     }
+
+    @Test
+    fun `tick shortly before Paused expiry does not suppress re-evaluation at exact expiry`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+        h.core.tick() // enters Paused, untilMs = t0 + 60_000
+
+        // Tick 500ms before expiry (a no-op while paused).
+        h.clock.advance(59_500)
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(1)
+
+        // Advance to exact expiry with cooled headroom — must re-evaluate immediately.
+        h.headroom.value = 0.10f
+        h.clock.advance(500)
+        h.core.tick()
+
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        assertThat(h.core.state.value).isEqualTo(ThermalState.Nominal)
+    }
+
+    @Test
+    fun `deactivate and reactivate while Paused preserves post-pause hysteresis`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+        h.core.tick() // enters Paused (index 2, threshold 0.90, hysteresis floor 0.85)
+        val firstDeadline = (h.core.state.value as ThermalState.Paused).untilMs
+
+        // Caller deactivates while paused, then reactivates before evaluating expiry.
+        h.core.deactivate("inference")
+        h.core.activate("inference")
+
+        // At expiry, headroom 0.87 is inside [0.85, 0.90): must remain Paused (re-armed),
+        // not drop to Reduced as if evaluated from Nominal (index 0).
+        h.headroom.value = 0.87f
+        h.clock.advance(60_000)
+        h.core.tick()
+
+        assertThat(h.core.state.value).isInstanceOf(ThermalState.Paused::class.java)
+        assertThat((h.core.state.value as ThermalState.Paused).untilMs).isGreaterThan(firstDeadline)
+    }
+
+    @Test
+    fun `backward wall-clock skew does not stall unforced polling`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.10f
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(1)
+
+        // Clock steps backward (e.g., NTP correction); next unforced tick must not stall.
+        h.clock.advance(-5_000)
+        h.headroom.value = 0.80f
+        h.core.tick()
+
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        assertThat(h.core.state.value).isEqualTo(ThermalState.Reduced(threads = 2))
+
+        // Cadence resumes normally after recovering from backward skew.
+        h.clock.advance(500)
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        h.clock.advance(500)
+        h.core.tick()
+        assertThat(h.headroom.callCount).isEqualTo(3)
+    }
+
+    @Test
+    fun `backward wall-clock skew while Paused breaks out and re-evaluates instead of wedging`() {
+        val h = Harness(table)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+        h.core.tick() // enters Paused(untilMs = t0 + 60_000)
+        val initialDeadline = (h.core.state.value as ThermalState.Paused).untilMs
+
+        // Wall clock jumps backward by 1 hour while Paused; cooled headroom must break out.
+        h.clock.advance(-3_600_000)
+        h.headroom.value = 0.10f
+        h.core.tick()
+
+        assertThat(h.headroom.callCount).isEqualTo(2)
+        assertThat(h.core.state.value).isEqualTo(ThermalState.Nominal)
+
+        // Also verify backward skew persists recovery across deactivate()/activate() while Paused.
+        h.headroom.value = 0.95f
+        h.clock.advance(1_000)
+        h.core.tick() // re-enters Paused
+        val secondDeadline = (h.core.state.value as ThermalState.Paused).untilMs
+        assertThat(secondDeadline).isLessThan(initialDeadline)
+
+        h.core.deactivate("inference")
+        h.core.activate("inference")
+        h.clock.advance(-3_600_000)
+        h.headroom.value = 0.95f
+        h.core.tick()
+
+        val reanchored = h.core.state.value as ThermalState.Paused
+        assertThat(reanchored.untilMs).isEqualTo(h.clock.millis() + 60_000L)
+        assertThat(reanchored.untilMs).isLessThan(secondDeadline)
+    }
+
+    @Test
+    fun `Paused deadline saturates at Long_MAX_VALUE without overflowing negative`() {
+        val hugeDurationTable =
+            ThermalBackoffTable(
+                entries =
+                    listOf(
+                        ThermalBackoffTable.Entry(0.00f, ThermalAction.Nominal),
+                        ThermalBackoffTable.Entry(0.90f, ThermalAction.Paused(durationSeconds = Long.MAX_VALUE)),
+                    ),
+                hysteresisMargin = 0.05f,
+            )
+        val h = Harness(hugeDurationTable)
+        h.core.activate("inference")
+        h.headroom.value = 0.95f
+
+        h.core.tick()
+
+        val paused = h.core.state.value as ThermalState.Paused
+        assertThat(paused.untilMs).isEqualTo(Long.MAX_VALUE)
+
+        val nearMaxClock = TestClock(startEpochMillis = Long.MAX_VALUE - 100L)
+        val nearMaxCore =
+            ThermalGovernorCore(
+                table = table,
+                clock = nearMaxClock,
+                headroomSource = FakeHeadroomSource().apply { value = 0.95f },
+            )
+        nearMaxCore.activate("inference")
+        nearMaxCore.tick()
+
+        assertThat((nearMaxCore.state.value as ThermalState.Paused).untilMs).isEqualTo(Long.MAX_VALUE)
+    }
 }

@@ -165,12 +165,11 @@ public class UnlockManager
         private var completedLockGeneration = 0L
         private var pendingAuthentication: Job? = null
 
-        // Independent, monotonic — bumped once per successful unlock or
-        // successful rewrap, and once per lock. Used to mint the
-        // `AuthorizationToken` we surface AFTER a rewrap (where
-        // `VaultKeyProvider.rewrapAfterInvalidation` returns a `RewrapResult`
-        // that does not carry a token of its own).
-        private val recoveryEpoch = AtomicLong(0L)
+        // Strictly monotonic high-water mark across every published unlock,
+        // recovery, and lock epoch so a recovered session (or subsequent
+        // unlock) never reuses or regresses behind an epoch already revoked
+        // by downstream session gates.
+        private val highestEpoch = AtomicLong(0L)
 
         // Last successful poke() or unlock timestamp, in `clock.millis()`.
         // Read outside the mutex; volatile guarantees the read gets the
@@ -330,25 +329,40 @@ public class UnlockManager
                 when (result) {
                     is UnlockResult.Success -> {
                         val callerIsActive = currentCoroutineContext().isActive
+                        var publishedToken: AuthorizationToken? = null
+                        var epochExhausted = false
                         val accepted =
                             synchronized(authenticationGuard) {
                                 if (requestGeneration != lockRequestGeneration || !callerIsActive) {
                                     false
                                 } else {
-                                    val now = clock.millis()
-                                    lastActivityMillis = now
-                                    _authorizationToken.value = result.token
-                                    _recoveryFactor.value = null
-                                    _state.value = UnlockState.Unlocked(now, result.token)
-                                    true
+                                    val nextEpoch = nextMonotonicEpochOrNull(result.token.epoch)
+                                    if (nextEpoch == null) {
+                                        epochExhausted = true
+                                        false
+                                    } else {
+                                        val now = clock.millis()
+                                        val token = AuthorizationToken(nextEpoch)
+                                        publishedToken = token
+                                        lastActivityMillis = now
+                                        _authorizationToken.value = token
+                                        _recoveryFactor.value = null
+                                        _state.value = UnlockState.Unlocked(now, token)
+                                        true
+                                    }
                                 }
                             }
-                        if (!accepted) {
+                        if (epochExhausted) {
+                            discardPendingUnlock(retryState)
+                            return@withLock UnlockOutcome.Failed(EPOCH_EXHAUSTED_REASON)
+                        }
+                        val token = publishedToken
+                        if (!accepted || token == null) {
                             discardPendingUnlock(retryState)
                             return@withLock UnlockOutcome.UserCancelled
                         }
-                        notifyOnUnlocked(result.token.epoch)
-                        UnlockOutcome.Success(result.token)
+                        notifyOnUnlocked(token.epoch)
+                        UnlockOutcome.Success(token)
                     }
                     is UnlockResult.KeyPermanentlyInvalidated -> {
                         if (!recovering) _recoveryFactor.value = result.factor
@@ -465,7 +479,8 @@ public class UnlockManager
                 is UnlockState.Unlocked, is UnlockState.Unlocking -> Unit
             }
             _state.value = UnlockState.Locking(reason)
-            val epoch = _authorizationToken.value?.epoch ?: recoveryEpoch.get()
+            val epoch = _authorizationToken.value?.epoch ?: highestEpoch.get()
+            highestEpoch.accumulateAndGet(epoch, ::maxOf)
 
             val allAcked = notifyOnLocking(epoch, observerBudgetMillis)
             // skein-1bx4 — the plan's step (3), `VaultManager.close()`, runs
@@ -503,9 +518,10 @@ public class UnlockManager
          *
          * On success, the state transitions RECOVERY_REQUIRED → UNLOCKED
          * without a second biometric prompt — the rewrap operation itself
-         * consumed the surviving factor's authentication. A fresh
-         * [AuthorizationToken] is minted from the manager's internal epoch
-         * counter (rewrap does not itself surface one via `RewrapResult`).
+         * consumed the surviving factor's authentication. The published
+         * [AuthorizationToken] adopts the epoch returned on
+         * [RewrapResult.Success] when present and always advances strictly
+         * above every previously published or revoked epoch.
          */
         public suspend fun recoverAndRewrap(
             activity: FragmentActivity,
@@ -516,8 +532,19 @@ public class UnlockManager
                 keyProvider.rewrapAfterInvalidation(activity, prompt, survivingFactor)
             }
 
-        internal suspend fun recoverAndRewrapWith(rewrap: suspend () -> RewrapResult): RecoveryOutcome =
-            transitionMutex.withLock {
+        internal suspend fun recoverAndRewrapWith(rewrap: suspend () -> RewrapResult): RecoveryOutcome {
+            val requestGeneration =
+                synchronized(authenticationGuard) {
+                    if (completedLockGeneration != lockRequestGeneration) return RecoveryOutcome.UserCancelled
+                    lockRequestGeneration
+                }
+            return transitionMutex.withLock {
+                if (synchronized(authenticationGuard) {
+                        requestGeneration != lockRequestGeneration || completedLockGeneration != lockRequestGeneration
+                    }
+                ) {
+                    return@withLock RecoveryOutcome.UserCancelled
+                }
                 val cur = _state.value
                 if (cur !is UnlockState.RecoveryRequired) {
                     return@withLock RecoveryOutcome.IllegalTransition(cur)
@@ -525,18 +552,47 @@ public class UnlockManager
                 _state.value = UnlockState.Unlocking
                 val result: RewrapResult =
                     try {
-                        rewrap()
+                        coroutineScope {
+                            val pending = async(start = CoroutineStart.LAZY) { rewrap() }
+                            val invalidated =
+                                synchronized(authenticationGuard) {
+                                    pendingAuthentication = pending
+                                    requestGeneration != lockRequestGeneration ||
+                                        completedLockGeneration != lockRequestGeneration
+                                }
+                            try {
+                                if (invalidated) pending.cancel()
+                                pending.await()
+                            } finally {
+                                synchronized(authenticationGuard) {
+                                    if (pendingAuthentication === pending) pendingAuthentication = null
+                                }
+                            }
+                        }.also { currentCoroutineContext().ensureActive() }
                     } catch (ce: CancellationException) {
-                        _state.value = UnlockState.RecoveryRequired
+                        discardPendingUnlock(UnlockState.RecoveryRequired)
+                        if (currentCoroutineContext().isActive &&
+                            synchronized(authenticationGuard) { requestGeneration != lockRequestGeneration }
+                        ) {
+                            return@withLock RecoveryOutcome.UserCancelled
+                        }
                         throw ce
                     } catch (t: Throwable) {
-                        _state.value = UnlockState.RecoveryRequired
+                        discardPendingUnlock(UnlockState.RecoveryRequired)
                         return@withLock RecoveryOutcome.Failed(
                             "rewrap threw ${t.javaClass.simpleName}",
                         )
                     }
                 when (result) {
                     is RewrapResult.Success -> {
+                        val callerIsActive = currentCoroutineContext().isActive
+                        if (synchronized(authenticationGuard) {
+                                requestGeneration != lockRequestGeneration || !callerIsActive
+                            }
+                        ) {
+                            discardPendingUnlock(UnlockState.RecoveryRequired)
+                            return@withLock RecoveryOutcome.UserCancelled
+                        }
                         // Invariant (skein-22su): `rewrapAfterInvalidation`
                         // succeeding MUST leave the master key accessible via
                         // `currentKey()` — see `VaultKeyProvider.rewrapAfterInvalidation`'s
@@ -549,14 +605,41 @@ public class UnlockManager
                             "rewrapAfterInvalidation succeeded but currentKey is null; " +
                                 "VaultKeyProvider contract violated"
                         }
-                        val now = clock.millis()
-                        lastActivityMillis = now
-                        val minted = AuthorizationToken(recoveryEpoch.incrementAndGet())
-                        _authorizationToken.value = minted
-                        _recoveryFactor.value = null
-                        _state.value = UnlockState.Unlocked(now, minted)
-                        notifyOnUnlocked(minted.epoch)
-                        RecoveryOutcome.Success(minted, result.newKeyVersion)
+                        val activeNow = currentCoroutineContext().isActive
+                        var minted: AuthorizationToken? = null
+                        var epochExhausted = false
+                        val accepted =
+                            synchronized(authenticationGuard) {
+                                if (requestGeneration != lockRequestGeneration || !activeNow) {
+                                    false
+                                } else {
+                                    val nextEpoch = nextMonotonicEpochOrNull(result.token?.epoch)
+                                    if (nextEpoch == null) {
+                                        epochExhausted = true
+                                        false
+                                    } else {
+                                        val now = clock.millis()
+                                        val token = AuthorizationToken(nextEpoch)
+                                        minted = token
+                                        lastActivityMillis = now
+                                        _authorizationToken.value = token
+                                        _recoveryFactor.value = null
+                                        _state.value = UnlockState.Unlocked(now, token)
+                                        true
+                                    }
+                                }
+                            }
+                        if (epochExhausted) {
+                            discardPendingUnlock(UnlockState.RecoveryRequired)
+                            return@withLock RecoveryOutcome.Failed(EPOCH_EXHAUSTED_REASON)
+                        }
+                        val token = minted
+                        if (!accepted || token == null) {
+                            discardPendingUnlock(UnlockState.RecoveryRequired)
+                            return@withLock RecoveryOutcome.UserCancelled
+                        }
+                        notifyOnUnlocked(token.epoch)
+                        RecoveryOutcome.Success(token, result.newKeyVersion)
                     }
                     RewrapResult.UserCancelled -> {
                         _state.value = UnlockState.Locked
@@ -584,8 +667,18 @@ public class UnlockManager
                     }
                 }
             }
+        }
 
         // ---- idle-lock ---------------------------------------------------
+
+        private fun nextMonotonicEpochOrNull(candidate: Long?): Long? {
+            while (true) {
+                val prev = highestEpoch.get()
+                if (prev == Long.MAX_VALUE) return null
+                val next = if (candidate != null && candidate > prev) candidate else prev + 1L
+                if (highestEpoch.compareAndSet(prev, next)) return next
+            }
+        }
 
         private fun logMissingKey(
             operation: String,
@@ -839,6 +932,7 @@ public class UnlockManager
 
         public companion object {
             public const val DEFAULT_OBSERVER_BUDGET_MILLIS: Long = 500L
+            private const val EPOCH_EXHAUSTED_REASON: String = "session epoch exhausted"
             private const val TAG: String = "UnlockManager"
         }
     }

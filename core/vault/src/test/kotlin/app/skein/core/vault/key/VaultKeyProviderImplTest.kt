@@ -631,10 +631,12 @@ class VaultKeyProviderImplTest {
             provider.lock()
             keystore.invalidatedAliases += VaultKeyProviderImpl.ALIAS_BIOMETRIC
             // Act
-            provider.rewrapNoUi(VaultKeyProvider.Factor.DEVICE_CREDENTIAL)
+            val rewrap = provider.rewrapNoUi(VaultKeyProvider.Factor.DEVICE_CREDENTIAL) as RewrapResult.Success
             val newToken = (provider.unlockNoUi(VaultKeyProvider.Factor.BIOMETRIC) as UnlockResult.Success).token
             // Assert
-            assertThat(newToken.epoch).isGreaterThan(firstToken.epoch)
+            val rewrapToken = checkNotNull(rewrap.token)
+            assertThat(rewrapToken.epoch).isGreaterThan(firstToken.epoch)
+            assertThat(newToken.epoch).isGreaterThan(rewrapToken.epoch)
         }
 
     // ---- integration -------------------------------------------------

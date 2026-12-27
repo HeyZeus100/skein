@@ -58,8 +58,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 
 /**
  * One manifest-covered file.
@@ -358,7 +356,11 @@ data class ModelManifest(
             obj.rejectUnknownKeys(LICENSE_KEYS, "license")?.let { refuse(it) }
             val spdx = obj.optionalString("spdx") ?: refuse(missing("spdx"))
             if (spdx.isEmpty()) refuse(ModelVerification.MalformedManifest("license spdx is empty"))
-            return ManifestLicense(spdx = spdx, url = obj.optionalString("url"), notes = obj.optionalString("notes"))
+            return ManifestLicense(
+                spdx = spdx,
+                url = obj.optionalPresentString("url"),
+                notes = obj.optionalPresentString("notes"),
+            )
         }
 
         private inline fun source(
@@ -369,7 +371,10 @@ data class ModelManifest(
                 (root["source"] ?: return null) as? JsonObject
                     ?: refuse(ModelVerification.MalformedManifest("source is not a JSON object"))
             obj.rejectUnknownKeys(SOURCE_KEYS, "source")?.let { refuse(it) }
-            return ManifestSource(url = obj.optionalString("url"), revision = obj.optionalString("revision"))
+            return ManifestSource(
+                url = obj.optionalPresentString("url"),
+                revision = obj.optionalPresentString("revision"),
+            )
         }
 
         private inline fun attestation(
@@ -400,7 +405,7 @@ data class ModelManifest(
                 bundleFile = bundleFile,
                 certificateIdentity = identity,
                 certificateOidcIssuer = issuer,
-                url = obj.optionalString("url"),
+                url = obj.optionalPresentString("url"),
                 covers = covers.ifEmpty { setOf(AttestationCoverage.MAIN) },
             )
         }
@@ -429,7 +434,7 @@ data class ModelManifest(
                     // "trust the adjacent file" hole. Refuse at parse time.
                     refuse(ModelVerification.CompanionMissing(role, file))
                 }
-                val blake3 = entry.optionalString("blake3")
+                val blake3 = entry.optionalPresentString("blake3")
                 if (blake3 != null && !isHexDigest(blake3)) {
                     refuse(ModelVerification.MalformedManifest("companion blake3 is not 64 hex characters"))
                 }
@@ -442,7 +447,7 @@ data class ModelManifest(
                         file = file,
                         sha256 = sha256.lowercase(),
                         sizeBytes = sizeBytes,
-                        required = entry["required"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        required = entry.optionalBoolean("required") ?: true,
                         blake3 = blake3?.lowercase(),
                     )
             }
@@ -456,7 +461,7 @@ data class ModelManifest(
             val file = root.optionalString("file") ?: return null
             val sha256 = root.optionalString("sha256")?.lowercase() ?: return null
             require(isHexDigest(sha256)) { "sha256 is not 64 hex characters" }
-            val blake3 = root.optionalString("blake3")?.lowercase()
+            val blake3 = root.optionalPresentString("blake3")?.lowercase()
             require(blake3 == null || isHexDigest(blake3)) { "blake3 is not 64 hex characters" }
             val sizeBytes = root.requireLong("size_bytes")
             require(sizeBytes >= 1) { "size_bytes must be at least 1" }
@@ -565,14 +570,67 @@ private fun JsonObject.optionalString(key: String): String? =
             it.isString
         }?.content
 
+private fun JsonObject.optionalPresentString(key: String): String? {
+    val element = this[key] ?: return null
+    return (element as? JsonPrimitive)
+        ?.takeIf { it.isString }
+        ?.content
+        ?: throw IllegalArgumentException("non-string '$key'")
+}
+
 private fun JsonObject.requireString(key: String): String =
     optionalString(key) ?: throw IllegalArgumentException("missing or non-string '$key'")
 
+private fun parseStrictJsonLong(element: JsonElement?): Long? {
+    val raw = (element as? JsonPrimitive)?.takeIf { !it.isString }?.content ?: return null
+    if (!isStrictJsonInteger(raw)) return null
+    return raw.toLongOrNull()
+}
+
+private fun isStrictJsonInteger(raw: String): Boolean {
+    if (raw.isEmpty()) return false
+    if (raw == "0") return true
+    var index = 0
+    if (raw[0] == '-') {
+        if (raw.length == 1) return false
+        index = 1
+    }
+    if (raw[index] !in '1'..'9') return false
+    for (i in (index + 1) until raw.length) {
+        if (raw[i] !in '0'..'9') return false
+    }
+    return true
+}
+
 private fun JsonObject.requireLong(key: String): Long =
-    (this[key] as? JsonPrimitive)?.longOrNull ?: throw IllegalArgumentException("missing or non-integer '$key'")
+    parseStrictJsonLong(this[key])
+        ?: throw IllegalArgumentException("missing or non-integer '$key'")
 
-private fun JsonObject.optionalInt(key: String): Int? = (this[key] as? JsonPrimitive)?.longOrNull?.toInt()
+private fun JsonObject.optionalInt(key: String): Int? {
+    val element = this[key] ?: return null
+    val value =
+        parseStrictJsonLong(element)
+            ?: throw IllegalArgumentException("non-integer '$key'")
+    if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) {
+        throw IllegalArgumentException("integer out of 32-bit range for '$key'")
+    }
+    return value.toInt()
+}
 
-private fun JsonObject.requireInt(key: String): Int = requireLong(key).toInt()
+private fun JsonObject.requireInt(key: String): Int {
+    val value = requireLong(key)
+    if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) {
+        throw IllegalArgumentException("integer out of 32-bit range for '$key'")
+    }
+    return value.toInt()
+}
+
+private fun JsonObject.optionalBoolean(key: String): Boolean? {
+    val element = this[key] ?: return null
+    return (element as? JsonPrimitive)
+        ?.takeIf { !it.isString }
+        ?.booleanOrNull
+        ?: throw IllegalArgumentException("non-boolean '$key'")
+}
 
 private fun kotlinx.serialization.json.JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()

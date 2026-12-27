@@ -39,36 +39,72 @@ data class TokenBatch(
 }
 
 /**
- * @param nowNanos monotonic clock; production passes `System::nanoTime`.
- * @param inFlightBatches how many batches the transport believes are still
- *   outstanding toward the client.
- * @param emit delivers a batch. Called on the worker thread.
+ * Batches generated tokens into `onTokens` payloads bounded by count, time,
+ * byte size, and in-flight backpressure.
  */
-class TokenBatcher(
+class TokenBatcher private constructor(
     private val nowNanos: () -> Long,
-    private val inFlightBatches: () -> Int,
-    private val emit: (TokenBatch) -> Unit,
+    private val tryDeliver: (TokenBatch) -> Boolean,
 ) {
+    /**
+     * @param nowNanos monotonic clock; production passes `System::nanoTime`.
+     * @param inFlightBatches how many batches the transport believes are still
+     *   outstanding toward the client.
+     * @param emit delivers a batch when under [TransportRules.MAX_INFLIGHT_TOKEN_BATCHES].
+     */
+    constructor(
+        nowNanos: () -> Long,
+        inFlightBatches: () -> Int,
+        emit: (TokenBatch) -> Unit,
+    ) : this(
+        nowNanos = nowNanos,
+        tryDeliver = { batch ->
+            if (TransportRules.shouldDropOldestBatch(inFlightBatches())) {
+                false
+            } else {
+                emit(batch)
+                true
+            }
+        },
+    )
+
     private val pieces = mutableListOf<String>()
     private val ids = mutableListOf<Int>()
-    private var bytes = 0
+    private var bytes: Long = 0L
     private var windowStartNanos: Long? = null
 
     /** Pieces shed under backpressure and not yet reported to the client. */
     var droppedPieces: Int = 0
         private set
 
-    /** Adds one token's text, flushing if either threshold is now met. */
+    /**
+     * Adds one token's text, flushing buffered pieces first if appending would
+     * exceed [TransportRules.TOKEN_BATCH_MAX_BYTES]. A single piece whose own
+     * encoded size exceeds [TransportRules.TOKEN_BATCH_MAX_BYTES] is shed
+     * (incrementing [droppedPieces]) so no emitted batch ever exceeds 16 KiB.
+     */
     fun offer(
         piece: String,
         id: Int,
     ) {
-        if (windowStartNanos == null) windowStartNanos = nowNanos()
+        val pieceBytes = piece.length.toLong() * 2L + ID_BYTES
+        if (pieceBytes > TransportRules.TOKEN_BATCH_MAX_BYTES) {
+            if (pieces.isNotEmpty()) {
+                flush()
+            }
+            droppedPieces = saturatingAdd(droppedPieces, 1)
+            return
+        }
+        if (pieces.isNotEmpty() && bytes + pieceBytes > TransportRules.TOKEN_BATCH_MAX_BYTES) {
+            flush()
+        }
+        val now = nowNanos()
+        if (windowStartNanos == null) windowStartNanos = now
         pieces += piece
         ids += id
-        bytes += piece.length * 2 + ID_BYTES
+        bytes += pieceBytes
 
-        val elapsed = nowNanos() - (windowStartNanos ?: nowNanos())
+        val elapsed = now - (windowStartNanos ?: now)
         val due =
             pieces.size >= TransportRules.TOKEN_BATCH_MAX_TOKENS ||
                 bytes >= TransportRules.TOKEN_BATCH_MAX_BYTES ||
@@ -78,34 +114,83 @@ class TokenBatcher(
 
     /**
      * Delivers whatever is buffered, or sheds it when the client is at the
-     * in-flight ceiling.
+     * in-flight ceiling and no queued batch can be evicted.
      */
     fun flush() {
         if (pieces.isEmpty()) {
             windowStartNanos = null
             return
         }
-        if (TransportRules.shouldDropOldestBatch(inFlightBatches())) {
-            droppedPieces += pieces.size
-            reset()
-            return
+        val batch = TokenBatch(pieces.toTypedArray(), ids.toIntArray(), droppedPieces)
+        if (tryDeliver(batch)) {
+            droppedPieces = 0
+        } else {
+            droppedPieces = saturatingAdd(droppedPieces, pieces.size)
         }
-        emit(TokenBatch(pieces.toTypedArray(), ids.toIntArray(), droppedPieces))
-        droppedPieces = 0
         reset()
+    }
+
+    /**
+     * Terminal flush called once before `onDone`. Flushes any buffered pieces
+     * under the bounded backpressure policy and, if shed pieces remain
+     * unreported afterward, reports them only when delivery stays within
+     * [TransportRules.MAX_INFLIGHT_TOKEN_BATCHES].
+     *
+     * Returns `true` iff all buffered pieces and [droppedPieces] were delivered
+     * (`droppedPieces == 0`), or `false` if the transport remained saturated
+     * with no eviction path (for example the legacy 3-argument constructor at
+     * the 8-batch ceiling). Callers requiring guaranteed terminal drop delivery
+     * under a full queue should construct via [withBoundedDelivery] backed by
+     * [CallbackDispatcher.deliverTokens].
+     */
+    fun finish(): Boolean {
+        flush()
+        if (droppedPieces > 0) {
+            val report = TokenBatch(emptyArray(), IntArray(0), droppedPieces)
+            if (tryDeliver(report)) {
+                droppedPieces = 0
+            }
+        }
+        return droppedPieces == 0
+    }
+
+    /**
+     * Returns and clears any remaining unreported [droppedPieces] after a
+     * saturated [finish] so a caller handing off terminal drop reporting to a
+     * deferred control callback never double-reports drops.
+     */
+    fun drainDroppedPieces(): Int {
+        val unreported = droppedPieces
+        droppedPieces = 0
+        return unreported
     }
 
     private fun reset() {
         pieces.clear()
         ids.clear()
-        bytes = 0
+        bytes = 0L
         windowStartNanos = null
     }
 
-    private companion object {
-        const val NANOS_PER_MILLI = 1_000_000L
+    companion object {
+        private const val NANOS_PER_MILLI = 1_000_000L
 
         /** A token id is a 4-byte int; counted so a batch of long pieces flushes on bytes. */
-        const val ID_BYTES = 4
+        private const val ID_BYTES = 4
+
+        /**
+         * Creates a batcher whose transport enforces the bounded in-flight
+         * ceiling atomically (including oldest-first eviction) and returns
+         * whether the batch was accepted.
+         */
+        fun withBoundedDelivery(
+            nowNanos: () -> Long,
+            tryDeliver: (TokenBatch) -> Boolean,
+        ): TokenBatcher = TokenBatcher(nowNanos = nowNanos, tryDeliver = tryDeliver)
+
+        private fun saturatingAdd(
+            a: Int,
+            b: Int,
+        ): Int = (a.toLong() + b.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 }

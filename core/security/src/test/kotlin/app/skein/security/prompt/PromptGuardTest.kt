@@ -272,6 +272,41 @@ class PromptGuardTest {
         assertEquals(listOf(3, 1), citations.toList())
     }
 
+    @Test
+    fun citations_allowed_rejects_mixed_non_numeric_and_trailing_comma_groups() {
+        assertTrue(PromptGuard.citationsAllowed("[foo, 1]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[1,]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[,1]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[1,,2]", setOf(1, 2)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[000000001]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[01]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[2147483648]", setOf(1)).second.isEmpty())
+    }
+
+    @Test
+    fun citations_allowed_recognizes_nested_citation_after_unclosed_bracket() {
+        val (_, citations) = PromptGuard.citationsAllowed("[abcdefgh[1]", setOf(1))
+
+        assertEquals(setOf(1), citations)
+    }
+
+    @Test
+    fun citations_allowed_accepts_multi_source_group() {
+        val (_, citations) = PromptGuard.citationsAllowed("[1, 2, 3, 4]", setOf(1, 2, 3, 4))
+
+        assertEquals(listOf(1, 2, 3, 4), citations.toList())
+    }
+
+    @Test
+    fun citations_allowed_handles_spaced_single_markers_consistently() {
+        assertEquals(setOf(1), PromptGuard.citationsAllowed("see [ 1 ]", setOf(1)).second)
+        assertEquals(setOf(1), PromptGuard.citationsAllowed("see [1 ]", setOf(1)).second)
+        assertEquals(setOf(1), PromptGuard.citationsAllowed("see [ 1]", setOf(1)).second)
+        assertTrue(PromptGuard.citationsAllowed("see [        1]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("see [ 01 ]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("see [\t1\t]", setOf(1)).second.isEmpty())
+    }
+
     // ------------------------------------------------------------------
     // AC3 — output neutralization.
     // ------------------------------------------------------------------

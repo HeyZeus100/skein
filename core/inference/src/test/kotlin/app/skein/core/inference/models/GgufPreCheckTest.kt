@@ -272,4 +272,101 @@ class GgufPreCheckTest {
             file.delete()
         }
     }
+
+    @Test
+    fun string_value_length_Long_MAX_VALUE_is_refused_as_LENGTH_EXCEEDS_FILE() {
+        val bytes =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                string("custom.key")
+                u32(8L) // TYPE_STRING
+                u64(Long.MAX_VALUE)
+            }
+
+        assertEquals(GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE, reasonOf(check(bytes)))
+    }
+
+    @Test
+    fun captured_string_value_length_Long_MAX_VALUE_is_refused_as_LENGTH_EXCEEDS_FILE() {
+        val bytes =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                string("general.architecture")
+                u32(8L) // TYPE_STRING
+                u64(Long.MAX_VALUE)
+            }
+
+        assertEquals(GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE, reasonOf(check(bytes)))
+    }
+
+    @Test
+    fun high_bit_set_u64_string_value_length_is_refused_as_LENGTH_EXCEEDS_FILE() {
+        for (rawLength in listOf(Long.MIN_VALUE, -1L)) {
+            val bytes =
+                header(version = 3, tensorCount = 0, kvCount = 1) {
+                    string("custom.key")
+                    u32(8L) // TYPE_STRING
+                    u64(rawLength)
+                }
+
+            assertEquals(GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE, reasonOf(check(bytes)))
+        }
+    }
+
+    @Test
+    fun high_bit_set_u64_string_array_element_length_is_refused_as_LENGTH_EXCEEDS_FILE() {
+        val bytes =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                string("tokenizer.ggml.tokens")
+                u32(9L) // TYPE_ARRAY
+                u32(8L) // element type STRING
+                u64(1L) // arrayLength = 1
+                u64(Long.MIN_VALUE) // elementLength = 2^63
+            }
+
+        assertEquals(GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE, reasonOf(check(bytes)))
+    }
+
+    @Test
+    fun high_bit_set_u64_counts_are_refused_not_plausible() {
+        val highTensor = header(version = 3, tensorCount = Long.MIN_VALUE, kvCount = 0)
+        assertEquals(GgufPreCheckResult.Reason.TENSOR_COUNT_OUT_OF_BOUNDS, reasonOf(check(highTensor)))
+
+        val highKv = header(version = 3, tensorCount = 0, kvCount = Long.MIN_VALUE)
+        assertEquals(GgufPreCheckResult.Reason.KV_COUNT_OUT_OF_BOUNDS, reasonOf(check(highKv)))
+
+        val highArray =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                string("custom.arr")
+                u32(9L) // TYPE_ARRAY
+                u32(4L) // TYPE_UINT32
+                u64(Long.MIN_VALUE)
+            }
+        assertEquals(GgufPreCheckResult.Reason.ARRAY_COUNT_OUT_OF_BOUNDS, reasonOf(check(highArray)))
+    }
+
+    @Test
+    fun file_truncated_mid_captured_scalar_is_refused_as_LENGTH_EXCEEDS_FILE() {
+        val full =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                u32Kv("general.file_type", 15L)
+            }
+        val truncated = full.copyOf(full.size - 2) // cut 2 bytes off the 4-byte file_type value
+
+        assertEquals(GgufPreCheckResult.Reason.LENGTH_EXCEEDS_FILE, reasonOf(check(truncated)))
+    }
+
+    @Test
+    fun oversized_captured_string_value_is_refused_as_KEY_TOO_LONG_even_when_prefix_ends() {
+        val bytes =
+            header(version = 3, tensorCount = 0, kvCount = 1) {
+                string("general.architecture")
+                u32(8L) // TYPE_STRING
+                u64(GgufPreCheck.MAX_KEY_LENGTH + 1)
+            }
+        val prefix = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val totalSizeBytes = bytes.size.toLong() + GgufPreCheck.MAX_KEY_LENGTH + 1_024L
+
+        val result = GgufPreCheck.check(prefix, totalSizeBytes)
+
+        assertEquals(GgufPreCheckResult.Reason.KEY_TOO_LONG, reasonOf(result))
+    }
 }

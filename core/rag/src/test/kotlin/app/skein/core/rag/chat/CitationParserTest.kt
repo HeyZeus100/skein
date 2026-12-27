@@ -16,6 +16,7 @@ package app.skein.core.rag.chat
 import app.skein.core.model.DocumentKind
 import app.skein.core.model.RecallSource
 import app.skein.core.model.Retrieved
+import app.skein.security.prompt.CitationFilter
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -243,5 +244,74 @@ class CitationParserTest {
         assertThat(parser.push("${emoji.substring(1)} there")).isEmpty()
         assertThat(parser.drainReadyText()).containsExactly(Segment.Text("$emoji there"))
         assertThat(parser.flush()).isEmpty()
+    }
+
+    @Test
+    fun `multi-source group longer than eight chars emits all allowed citations`() {
+        val allowed = (1..4).associateWith { retrieved(it.toLong(), "doc-$it") }
+
+        val segments = parse(allowed, listOf("see [1, 2, 3, 4] here"))
+
+        assertThat(segments)
+            .containsExactly(
+                Segment.Text("see "),
+                Segment.Citation(1, allowed.getValue(1)),
+                Segment.Citation(2, allowed.getValue(2)),
+                Segment.Citation(3, allowed.getValue(3)),
+                Segment.Citation(4, allowed.getValue(4)),
+                Segment.Text(" here"),
+            ).inOrder()
+    }
+
+    @Test
+    fun `parser and CitationFilter agree across multi-source and malformed bracket inputs`() {
+        val allowed =
+            mapOf(
+                1 to retrieved(1, "doc-1"),
+                2 to retrieved(2, "doc-2"),
+                3 to retrieved(3, "doc-3"),
+                4 to retrieved(4, "doc-4"),
+                12345678 to retrieved(5, "doc-5"),
+                123456789 to retrieved(6, "doc-6"),
+            )
+        val cases =
+            listOf(
+                "[1, 2, 3, 4]" to setOf(1, 2, 3, 4),
+                "[foo, 1]" to emptySet(),
+                "[1,]" to emptySet(),
+                "[,1]" to emptySet(),
+                "[1,,2]" to emptySet(),
+                "[abcdefgh[1]" to setOf(1),
+                "[x[1]" to setOf(1),
+                "[12345678]" to setOf(12345678),
+                "[123456789]" to emptySet(),
+                "[ 1 ]" to setOf(1),
+                "[1 ]" to setOf(1),
+                "[ 1]" to setOf(1),
+                "[        1]" to emptySet(),
+                "[ 01 ]" to emptySet(),
+                "[\t1\t]" to emptySet(),
+                "[000000001]" to emptySet(),
+                "[01]" to emptySet(),
+                "[2147483648]" to emptySet(),
+                "before [1, 2, 3, 4] and [foo, 1] and [1,] and [abcdefgh[1] end" to setOf(1, 2, 3, 4),
+            )
+        for ((input, expected) in cases) {
+            val wholeParsed =
+                parse(allowed, listOf(input))
+                    .filterIsInstance<Segment.Citation>()
+                    .map { it.marker }
+                    .toSet()
+            val charStreamed =
+                parse(allowed, input.map { it.toString() })
+                    .filterIsInstance<Segment.Citation>()
+                    .map { it.marker }
+                    .toSet()
+            val (_, filtered) = CitationFilter.citationsAllowed(input, allowed.keys)
+
+            assertThat(wholeParsed).isEqualTo(expected)
+            assertThat(charStreamed).isEqualTo(expected)
+            assertThat(filtered).isEqualTo(expected)
+        }
     }
 }

@@ -20,6 +20,20 @@ package app.skein.security.prompt
  */
 public object CitationFilter {
     /**
+     * Maximum raw characters allowed in one comma-separated entry inside `[...]`
+     * (including surrounding spaces). Shared with `CitationParser` so streaming
+     * and batch parsing enforce the exact same grammar and bounds.
+     */
+    public const val MAX_ENTRY_CHARS: Int = 8
+
+    /**
+     * Maximum total characters allowed inside a single `[...]` group (wide enough
+     * for multi-source groups such as `[1, 2, 3, 4]` while still bounding the
+     * streaming tail buffer).
+     */
+    public const val MAX_BRACKET_CHARS: Int = 64
+
+    /**
      * Returns [text] unchanged, paired with the subset of its `[N]` markers
      * that appear in [allowed], in order of first appearance.
      *
@@ -40,23 +54,79 @@ public object CitationFilter {
                 index += 1
                 continue
             }
-            val close = text.indexOf(']', index + 1)
-            if (close < 0) break
-            var start = index + 1
-            while (start < close) {
-                val comma = text.indexOf(',', start).let { if (it < 0 || it > close) close else it }
-                val marker = markerOrNull(text, start, comma)
-                if (marker != null && marker in allowed) cited.add(marker)
-                start = comma + 1
+            var cursor = index + 1
+            var segmentChars = 0
+            var closed = -1
+            var nestedOpen = -1
+            while (cursor < text.length) {
+                val ch = text[cursor]
+                if (ch == ']') {
+                    closed = cursor
+                    break
+                }
+                if (ch == '[') {
+                    nestedOpen = cursor
+                    break
+                }
+                if (cursor - (index + 1) >= MAX_BRACKET_CHARS) break
+                if (ch == ',') {
+                    segmentChars = 0
+                } else {
+                    if (segmentChars >= MAX_ENTRY_CHARS) break
+                    segmentChars += 1
+                }
+                cursor += 1
             }
-            index = close + 1
+            if (nestedOpen >= 0) {
+                index = nestedOpen
+                continue
+            }
+            if (closed >= 0) {
+                val markers = parseBracketGroup(text, index + 1, closed)
+                if (markers != null) {
+                    for (marker in markers) {
+                        if (marker in allowed) cited.add(marker)
+                    }
+                }
+                index = closed + 1
+            } else {
+                index = cursor
+            }
         }
         return text to cited
     }
 
+    /**
+     * Parses `text[from, to)` as a comma-separated list of plain ASCII
+     * non-negative integers (with optional ASCII spaces around each entry).
+     * Returns `null` when the group is empty, exceeds [MAX_BRACKET_CHARS] or
+     * [MAX_ENTRY_CHARS], or contains any empty or non-numeric entry (e.g.
+     * `[foo, 1]`, `[1,]`, `[]`).
+     */
+    public fun parseBracketGroup(
+        text: CharSequence,
+        from: Int = 0,
+        to: Int = text.length,
+    ): List<Int>? {
+        val totalLen = to - from
+        if (totalLen <= 0 || totalLen > MAX_BRACKET_CHARS) return null
+        val markers = ArrayList<Int>(INITIAL_CAPACITY)
+        var start = from
+        while (true) {
+            var comma = start
+            while (comma < to && text[comma] != ',') comma += 1
+            if (comma - start > MAX_ENTRY_CHARS) return null
+            val marker = markerOrNull(text, start, comma) ?: return null
+            markers.add(marker)
+            if (comma == to) break
+            start = comma + 1
+        }
+        return markers
+    }
+
     /** `text[from, to)` as a citation marker, or null when it is not a plain small integer. */
     private fun markerOrNull(
-        text: String,
+        text: CharSequence,
         from: Int,
         to: Int,
     ): Int? {
@@ -64,7 +134,9 @@ public object CitationFilter {
         var end = to
         while (begin < end && text[begin] == ' ') begin += 1
         while (end > begin && text[end - 1] == ' ') end -= 1
-        if (begin >= end || end - begin > MAX_MARKER_DIGITS) return null
+        val length = end - begin
+        if (length <= 0 || length > MAX_ENTRY_CHARS) return null
+        if (length > 1 && text[begin] == '0') return null
         var value = 0
         for (index in begin..<end) {
             val digit = text[index]
@@ -74,8 +146,6 @@ public object CitationFilter {
         return value
     }
 
-    /** Wide enough for any real marker; anything longer is an injected decoy, not a citation. */
-    private const val MAX_MARKER_DIGITS: Int = 9
     private const val DECIMAL_BASE: Int = 10
     private const val INITIAL_CAPACITY: Int = 4
 }
