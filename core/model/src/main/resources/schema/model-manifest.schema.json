@@ -20,6 +20,7 @@
     "manifest_version": {
       "type": "integer",
       "const": 2,
+      "maximum": 2147483647,
       "description": "Schema version. Const, not a range: a reader that does not know this exact shape must refuse rather than guess."
     },
     "id": {
@@ -55,6 +56,7 @@
     "size_bytes": {
       "type": "integer",
       "minimum": 1,
+      "maximum": 9223372036854775807,
       "description": "Length of the main file. A cheap pre-check before hashing, and input to resource planning."
     },
     "capabilities": {
@@ -67,6 +69,7 @@
     "context_length": {
       "type": "integer",
       "minimum": 512,
+      "maximum": 2147483647,
       "default": 16384,
       "description": "Maximum context window. Absent means the `Model.contextLength` default (16384)."
     },
@@ -139,7 +142,7 @@
           },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "blake3": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "size_bytes": { "type": "integer", "minimum": 1 },
+          "size_bytes": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
           "required": {
             "type": "boolean",
             "default": true,

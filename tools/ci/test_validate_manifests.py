@@ -83,6 +83,40 @@ class ValidateManifestsTest(unittest.TestCase):
             errors = self.mod.validate(path, self.schema, shipped=False)
         self.assertTrue(errors, "expected exponent-form manifest_version 2e0 to be rejected")
 
+    def test_rejects_context_length_above_int32_max(self):
+        for bad_val in (2147483648, 4294967808):
+            doc = copy.deepcopy(self.base_doc)
+            doc["context_length"] = bad_val
+            errors = self._validate_doc(doc)
+            self.assertTrue(errors, f"expected context_length={bad_val} above int32 max to be rejected")
+        ok_doc = copy.deepcopy(self.base_doc)
+        ok_doc["context_length"] = 2147483647
+        self.assertEqual(self._validate_doc(ok_doc), [])
+
+    def test_rejects_root_size_bytes_above_int64_max(self):
+        doc = copy.deepcopy(self.base_doc)
+        doc["size_bytes"] = 9223372036854775808
+        errors = self._validate_doc(doc)
+        self.assertTrue(errors, "expected root size_bytes above int64 max to be rejected")
+        ok_doc = copy.deepcopy(self.base_doc)
+        ok_doc["size_bytes"] = 9223372036854775807
+        self.assertEqual(self._validate_doc(ok_doc), [])
+
+    def test_rejects_companion_size_bytes_above_int64_max(self):
+        doc = copy.deepcopy(self.base_doc)
+        doc["companions"][0]["size_bytes"] = 9223372036854775808
+        errors = self._validate_doc(doc)
+        self.assertTrue(errors, "expected companion size_bytes above int64 max to be rejected")
+        ok_doc = copy.deepcopy(self.base_doc)
+        ok_doc["companions"][0]["size_bytes"] = 9223372036854775807
+        self.assertEqual(self._validate_doc(ok_doc), [])
+
+    def test_rejects_manifest_version_above_int32_max(self):
+        doc = copy.deepcopy(self.base_doc)
+        doc["manifest_version"] = 4294967298
+        errors = self._validate_doc(doc)
+        self.assertTrue(errors, "expected manifest_version above int32 max to be rejected")
+
     def test_main_fixture_suite_passes(self):
         self.assertEqual(self.mod.main(), 0)
 

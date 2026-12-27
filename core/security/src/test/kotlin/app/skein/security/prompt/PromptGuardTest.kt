@@ -278,6 +278,9 @@ class PromptGuardTest {
         assertTrue(PromptGuard.citationsAllowed("[1,]", setOf(1)).second.isEmpty())
         assertTrue(PromptGuard.citationsAllowed("[,1]", setOf(1)).second.isEmpty())
         assertTrue(PromptGuard.citationsAllowed("[1,,2]", setOf(1, 2)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[000000001]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[01]", setOf(1)).second.isEmpty())
+        assertTrue(PromptGuard.citationsAllowed("[2147483648]", setOf(1)).second.isEmpty())
     }
 
     @Test

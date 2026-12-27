@@ -42,7 +42,7 @@ public fun citationExcerptTestTag(
     marker: Int,
 ): String = "app.skein.feature.chat.CitationExcerpt.$messageId.$marker"
 
-private sealed interface TextOrMarker {
+internal sealed interface TextOrMarker {
     data class Text(
         val text: String,
     ) : TextOrMarker
@@ -52,15 +52,24 @@ private sealed interface TextOrMarker {
     ) : TextOrMarker
 }
 
-private val MARKER_REGEX = Regex("\\[(\\d+)]")
+private val MARKER_REGEX = Regex("\\[([0-9]+)]")
+private const val MAX_MARKER_DIGITS = 8
 
-/** Splits [text] on `[N]` markers, in order. Grouped `[N, M]` markers are left as plain text (see `CitationParser`'s KDoc for that case; only single markers become interactive chips here). */
-private fun splitOnCitationMarkers(text: String): List<TextOrMarker> {
+internal fun parseSingleCitationMarker(raw: String): Int? {
+    if (raw.isEmpty() || raw.length > MAX_MARKER_DIGITS) return null
+    if (raw.length > 1 && raw[0] == '0') return null
+    if (raw.any { it !in '0'..'9' }) return null
+    return raw.toIntOrNull()
+}
+
+/** Splits [text] on `[N]` markers, in order. Grouped `[N, M]` markers and non-canonical integers (leading zeros or >8 digits) stay plain text. */
+internal fun splitOnCitationMarkers(text: String): List<TextOrMarker> {
     val result = mutableListOf<TextOrMarker>()
     var last = 0
     for (match in MARKER_REGEX.findAll(text)) {
+        val marker = parseSingleCitationMarker(match.groupValues[1]) ?: continue
         if (match.range.first > last) result += TextOrMarker.Text(text.substring(last, match.range.first))
-        result += TextOrMarker.Marker(match.groupValues[1].toInt())
+        result += TextOrMarker.Marker(marker)
         last = match.range.last + 1
     }
     if (last < text.length) result += TextOrMarker.Text(text.substring(last))

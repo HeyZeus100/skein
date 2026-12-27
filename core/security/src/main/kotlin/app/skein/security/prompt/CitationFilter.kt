@@ -134,7 +134,9 @@ public object CitationFilter {
         var end = to
         while (begin < end && text[begin] == ' ') begin += 1
         while (end > begin && text[end - 1] == ' ') end -= 1
-        if (begin >= end || end - begin > MAX_ENTRY_CHARS) return null
+        val length = end - begin
+        if (length <= 0 || length > MAX_ENTRY_CHARS) return null
+        if (length > 1 && text[begin] == '0') return null
         var value = 0
         for (index in begin..<end) {
             val digit = text[index]

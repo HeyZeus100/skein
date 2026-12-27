@@ -117,6 +117,8 @@ def check(node, schema, path, errors):
     if isinstance(node, int) and not isinstance(node, bool):
         if "minimum" in schema and node < schema["minimum"]:
             errors.append("%s: below minimum %s" % (path, schema["minimum"]))
+        if "maximum" in schema and node > schema["maximum"]:
+            errors.append("%s: above maximum %s" % (path, schema["maximum"]))
     if isinstance(node, list):
         if len(node) < schema.get("minItems", 0):
             errors.append("%s: fewer than minItems" % path)

@@ -181,6 +181,45 @@ class TokenBatcherTest {
         assertEquals(listOf(oversized), sent[1].pieces.toList())
     }
 
+    @Test
+    fun `finish reports pending drop count when preflush saturates the last in-flight slot`() {
+        inFlight = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES - 1
+        val batcher =
+            TokenBatcher(
+                nowNanos = { now },
+                inFlightBatches = { inFlight },
+                emit = { batch ->
+                    sent += batch
+                    inFlight++
+                },
+            )
+        val nearFull = "x".repeat(8188)
+
+        batcher.offer(nearFull, 1)
+        batcher.offer("a", 2)
+        batcher.finish()
+
+        assertEquals(2, sent.size)
+        assertEquals(listOf(nearFull), sent[0].pieces.toList())
+        assertEquals(0, sent[0].dropped)
+        assertTrue(sent[1].pieces.isEmpty())
+        assertTrue(sent[1].ids.isEmpty())
+        assertEquals(1, sent[1].dropped)
+        assertEquals(0, batcher.droppedPieces)
+    }
+
+    @Test
+    fun `finish emits no extra batch when no pieces were dropped`() {
+        val batcher = batcher()
+        batcher.offer("a", 1)
+
+        batcher.finish()
+
+        assertEquals(1, sent.size)
+        assertEquals(listOf("a"), sent.single().pieces.toList())
+        assertEquals(0, sent.single().dropped)
+    }
+
     // -------------------------------------------------------- backpressure
 
     @Test

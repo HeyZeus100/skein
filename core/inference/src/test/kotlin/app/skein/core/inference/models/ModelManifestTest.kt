@@ -230,4 +230,46 @@ class ModelManifestTest {
                 .isInstanceOf(ModelVerification.MalformedManifest::class.java)
         }
     }
+
+    @Test
+    fun `non-RFC-8259 integer tokens are refused across numeric fields`() {
+        val badVersions = listOf("+2", "02", "\u0662", "\uFF12", "2e0")
+        for (token in badVersions) {
+            val doc =
+                manifestJson(defaultFixtureFiles()).replace(
+                    "\"manifest_version\": 2",
+                    "\"manifest_version\": $token",
+                )
+            val result = ModelManifest.parse(doc)
+            assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+            assertThat((result as ManifestParse.Refused).refusal)
+                .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        }
+
+        val badSizes = listOf("+4096", "04096", "\u0664\u0660\u0669\u0666", "\uFF14\uFF10\uFF19\uFF16")
+        for (token in badSizes) {
+            val doc =
+                manifestJson(defaultFixtureFiles()).replace(
+                    "\"size_bytes\": 4096",
+                    "\"size_bytes\": $token",
+                )
+            val result = ModelManifest.parse(doc)
+            assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+            assertThat((result as ManifestParse.Refused).refusal)
+                .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        }
+
+        val badContexts = listOf("+512", "0512", "-0", "\u0665\u0661\u0662", "\uFF15\uFF11\uFF12")
+        for (token in badContexts) {
+            val doc =
+                manifestJson(defaultFixtureFiles()).replace(
+                    "\"capabilities\": [\"text\"],",
+                    "\"capabilities\": [\"text\"],\n  \"context_length\": $token,",
+                )
+            val result = ModelManifest.parse(doc)
+            assertThat(result).isInstanceOf(ManifestParse.Refused::class.java)
+            assertThat((result as ManifestParse.Refused).refusal)
+                .isInstanceOf(ModelVerification.MalformedManifest::class.java)
+        }
+    }
 }

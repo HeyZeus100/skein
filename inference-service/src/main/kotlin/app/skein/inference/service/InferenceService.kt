@@ -514,6 +514,12 @@ internal class InferenceEngineState(
     ) {
         val startedAt = SystemClock.elapsedRealtime()
         var sampler = 0L
+        val batcher =
+            TokenBatcher(
+                nowNanos = System::nanoTime,
+                inFlightBatches = { callbacks.inFlight },
+                emit = { batch -> send(request, batch) },
+            )
         try {
             // The model may have been unloaded while spill descriptors were read.
             // Check on the worker before touching any handle, not only at admission.
@@ -579,12 +585,6 @@ internal class InferenceEngineState(
                     seed = req.sampling.seed,
                 )
 
-            val batcher =
-                TokenBatcher(
-                    nowNanos = System::nanoTime,
-                    inFlightBatches = { callbacks.inFlight },
-                    emit = { batch -> send(request, batch) },
-                )
             val utf8 = Utf8Buffer()
             val stopper = StopStringMatcher(req.sampling.stop)
             val held = mutableListOf<Pair<String, Int>>()
@@ -630,18 +630,22 @@ internal class InferenceEngineState(
                 val tail = utf8.flush()
                 if (tail.isNotEmpty()) batcher.offer(tail, 0)
             }
-            batcher.flush()
+            batcher.finish()
             complete(request, stopReason, promptIds.size, generated, ttftMs, startedAt)
         } catch (e: IllegalStateException) {
             finish(request)
             fail(request.callback, request.requestId, ErrorCodes.codeOf(e) ?: ErrorCode.INTERNAL, "request refused")
         } catch (e: LlamaException) {
             when (e.code) {
-                LlamaErrorCode.CANCELLED ->
+                LlamaErrorCode.CANCELLED -> {
+                    batcher.finish()
                     complete(request, StopReasons.CANCELLED, 0, 0, 0L, startedAt)
+                }
 
-                LlamaErrorCode.CONTEXT_FULL ->
+                LlamaErrorCode.CONTEXT_FULL -> {
+                    batcher.finish()
                     complete(request, StopReasons.LENGTH, 0, 0, 0L, startedAt)
+                }
 
                 LlamaErrorCode.OUT_OF_MEMORY -> {
                     // The bead is explicit: an allocation failure during decode

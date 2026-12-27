@@ -285,6 +285,9 @@ class CitationParserTest {
                 "[x[1]" to setOf(1),
                 "[12345678]" to setOf(12345678),
                 "[123456789]" to emptySet(),
+                "[000000001]" to emptySet(),
+                "[01]" to emptySet(),
+                "[2147483648]" to emptySet(),
                 "before [1, 2, 3, 4] and [foo, 1] and [1,] and [abcdefgh[1] end" to setOf(1, 2, 3, 4),
             )
         for ((input, expected) in cases) {

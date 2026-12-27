@@ -100,6 +100,21 @@ class TokenBatcher(
         reset()
     }
 
+    /**
+     * Terminal flush called once before `onDone`. Flushes any buffered pieces
+     * under the normal backpressure policy and, if any shed pieces remain
+     * unreported afterward, emits a zero-piece terminal drop report so the
+     * client never completes without observing the dropped count.
+     */
+    fun finish() {
+        flush()
+        if (droppedPieces > 0) {
+            val unreported = droppedPieces
+            droppedPieces = 0
+            emit(TokenBatch(emptyArray(), IntArray(0), unreported))
+        }
+    }
+
     private fun reset() {
         pieces.clear()
         ids.clear()

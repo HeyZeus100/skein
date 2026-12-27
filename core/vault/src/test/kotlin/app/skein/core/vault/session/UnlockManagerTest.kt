@@ -1115,4 +1115,58 @@ class UnlockManagerTest {
                 .containsExactly(first.token.epoch, recovered.token.epoch, afterRecovery.token.epoch)
                 .inOrder()
         }
+
+    @Test
+    fun `epoch exhaustion fails closed without wrapping to negative epochs on unlock and recovery`() =
+        runTest {
+            val h = Harness()
+            val observedEpochs = mutableListOf<Long>()
+            h.manager.addLockObserver(
+                object : LockObserver {
+                    override val priority = LockObserverPriority.HIGH
+
+                    override suspend fun onLocking(
+                        epoch: Long,
+                        budgetMillis: Long,
+                    ) = Unit
+
+                    override fun onLocked(epoch: Long) = Unit
+
+                    override fun onUnlocked(epoch: Long) {
+                        observedEpochs += epoch
+                    }
+                },
+            )
+
+            val saturated =
+                h.manager.unlockWith(UNLOCK_BIOMETRIC) {
+                    UnlockResult.Success(AuthorizationToken(Long.MAX_VALUE))
+                } as UnlockOutcome.Success
+            assertThat(saturated.token.epoch).isEqualTo(Long.MAX_VALUE)
+            h.manager.lockAndAwait(LockReason.USER_REQUESTED)
+
+            val failedUnlock =
+                h.manager.unlockWith(UNLOCK_BIOMETRIC) {
+                    h.provider.master = ByteArray(32) { 4 }
+                    UnlockResult.Success(AuthorizationToken(1L))
+                }
+            assertThat(failedUnlock).isInstanceOf(UnlockOutcome.Failed::class.java)
+            assertThat(h.manager.state.value).isEqualTo(UnlockState.Locked)
+            assertThat(h.manager.authorizationToken.value).isNull()
+            assertThat(h.provider.currentKey()).isNull()
+
+            h.manager.unlockWith(UNLOCK_BIOMETRIC) {
+                UnlockResult.KeyPermanentlyInvalidated(UNLOCK_BIOMETRIC)
+            }
+            val failedRecovery =
+                h.manager.recoverAndRewrapWith {
+                    h.provider.master = ByteArray(32) { 5 }
+                    RewrapResult.Success(newKeyVersion = 2)
+                }
+            assertThat(failedRecovery).isInstanceOf(RecoveryOutcome.Failed::class.java)
+            assertThat(h.manager.state.value).isEqualTo(UnlockState.RecoveryRequired)
+            assertThat(h.manager.authorizationToken.value).isNull()
+            assertThat(h.provider.currentKey()).isNull()
+            assertThat(observedEpochs).containsExactly(Long.MAX_VALUE)
+        }
 }

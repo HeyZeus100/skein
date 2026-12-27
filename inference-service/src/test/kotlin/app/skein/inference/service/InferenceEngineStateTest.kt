@@ -389,6 +389,112 @@ class InferenceEngineStateTest {
     }
 
     @Test
+    fun `terminal drop count after byte-limit preflush is reported before onDone`() {
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() {
+                    queue.clear()
+                }
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+        // Saturate 7 of the 8 in-flight callback slots so the byte-limit preflush
+        // consumes slot 8 and causes the trailing token to be shed on final flush.
+        repeat(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES - 1) { queuedCallbacks.deliver {} }
+
+        val nearFullPiece = "x".repeat(8188)
+        val twoTokenBackend =
+            object : FakeLlamaBackend() {
+                private var step = 0
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int =
+                    when (step++) {
+                        0 -> 1
+                        1 -> 2
+                        else -> 3
+                    }
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = token == 3
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray =
+                    when (id) {
+                        1 -> nearFullPiece.toByteArray(Charsets.UTF_8)
+                        2 -> "a".toByteArray(Charsets.UTF_8)
+                        else -> ByteArray(0)
+                    }
+            }
+
+        val queuedEngine = InferenceEngineState(twoTokenBackend, InlineTaskRunner(), queuedCallbacks)
+        queuedEngine.onSessionUnlocked(epoch)
+        queuedEngine.load(loadRequest())
+
+        val events = mutableListOf<String>()
+        val recorder = RecordingCallback()
+        val cb =
+            object : app.skein.ipc.IInferenceCallback.Stub() {
+                override fun onTokens(
+                    requestId: Int,
+                    pieces: Array<out String>?,
+                    ids: IntArray?,
+                    dropped: Int,
+                ) {
+                    recorder.onTokens(requestId, pieces, ids, dropped)
+                    events += "tokens(count=${pieces?.size ?: 0},dropped=$dropped)"
+                }
+
+                override fun onDone(
+                    requestId: Int,
+                    stats: app.skein.ipc.GenStats,
+                ) {
+                    recorder.onDone(requestId, stats)
+                    events += "done(${stats.stopReason})"
+                }
+
+                override fun onError(
+                    requestId: Int,
+                    code: Int,
+                    message: String?,
+                ) {
+                    recorder.onError(requestId, code, message)
+                    events += "error($code)"
+                }
+            }
+
+        queuedEngine.generate(generateRequest(maxTokens = 4), cb)
+        queuedRunner.drain()
+
+        assertThat(recorder.tokenBatches.map { it.toList() })
+            .containsExactly(listOf(nearFullPiece), emptyList<String>())
+            .inOrder()
+        assertThat(recorder.droppedCounts).containsExactly(0, 1).inOrder()
+        assertThat(events)
+            .containsExactly("tokens(count=1,dropped=0)", "tokens(count=0,dropped=1)", "done(EOS)")
+            .inOrder()
+    }
+
+    @Test
     fun `a generation closes every attachment descriptor`() {
         engine.onSessionUnlocked(epoch)
         engine.load(loadRequest())

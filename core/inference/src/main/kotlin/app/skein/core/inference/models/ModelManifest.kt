@@ -581,20 +581,35 @@ private fun JsonObject.optionalPresentString(key: String): String? {
 private fun JsonObject.requireString(key: String): String =
     optionalString(key) ?: throw IllegalArgumentException("missing or non-string '$key'")
 
+private fun parseStrictJsonLong(element: JsonElement?): Long? {
+    val raw = (element as? JsonPrimitive)?.takeIf { !it.isString }?.content ?: return null
+    if (!isStrictJsonInteger(raw)) return null
+    return raw.toLongOrNull()
+}
+
+private fun isStrictJsonInteger(raw: String): Boolean {
+    if (raw.isEmpty()) return false
+    if (raw == "0") return true
+    var index = 0
+    if (raw[0] == '-') {
+        if (raw.length == 1) return false
+        index = 1
+    }
+    if (raw[index] !in '1'..'9') return false
+    for (i in (index + 1) until raw.length) {
+        if (raw[i] !in '0'..'9') return false
+    }
+    return true
+}
+
 private fun JsonObject.requireLong(key: String): Long =
-    (this[key] as? JsonPrimitive)
-        ?.takeIf { !it.isString }
-        ?.content
-        ?.toLongOrNull()
+    parseStrictJsonLong(this[key])
         ?: throw IllegalArgumentException("missing or non-integer '$key'")
 
 private fun JsonObject.optionalInt(key: String): Int? {
     val element = this[key] ?: return null
     val value =
-        (element as? JsonPrimitive)
-            ?.takeIf { !it.isString }
-            ?.content
-            ?.toLongOrNull()
+        parseStrictJsonLong(element)
             ?: throw IllegalArgumentException("non-integer '$key'")
     if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) {
         throw IllegalArgumentException("integer out of 32-bit range for '$key'")
