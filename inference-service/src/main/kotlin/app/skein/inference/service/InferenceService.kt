@@ -535,14 +535,14 @@ internal class InferenceEngineState(
         var generated = 0
         var ttftMs = 0L
 
-        fun flushPendingAndFinish(flushHeldAndUtf8: Boolean) {
+        fun flushPendingAndFinish(flushHeldAndUtf8: Boolean): Int {
             if (flushHeldAndUtf8) {
                 held.forEach { (piece, pieceId) -> batcher.offer(piece, pieceId) }
                 held.clear()
                 val tail = utf8.flush()
                 if (tail.isNotEmpty()) batcher.offer(tail, 0)
             }
-            batcher.finish()
+            return if (batcher.finish()) 0 else batcher.drainDroppedPieces()
         }
 
         try {
@@ -646,21 +646,29 @@ internal class InferenceEngineState(
                 nPast = backend.decodePrompt(model.context, intArrayOf(id), nPast)
             }
 
-            flushPendingAndFinish(flushHeldAndUtf8 = stopReason != StopReasons.STOP_STRING)
-            complete(request, stopReason, promptTokens, generated, ttftMs, startedAt)
+            val unreportedDrops = flushPendingAndFinish(flushHeldAndUtf8 = stopReason != StopReasons.STOP_STRING)
+            complete(request, stopReason, promptTokens, generated, ttftMs, startedAt, unreportedDrops)
         } catch (e: IllegalStateException) {
             finish(request)
             fail(request.callback, request.requestId, ErrorCodes.codeOf(e) ?: ErrorCode.INTERNAL, "request refused")
         } catch (e: LlamaException) {
             when (e.code) {
                 LlamaErrorCode.CANCELLED -> {
-                    flushPendingAndFinish(flushHeldAndUtf8 = true)
-                    complete(request, StopReasons.CANCELLED, promptTokens, generated, ttftMs, startedAt)
+                    val unreportedDrops = flushPendingAndFinish(flushHeldAndUtf8 = true)
+                    complete(
+                        request,
+                        StopReasons.CANCELLED,
+                        promptTokens,
+                        generated,
+                        ttftMs,
+                        startedAt,
+                        unreportedDrops,
+                    )
                 }
 
                 LlamaErrorCode.CONTEXT_FULL -> {
-                    flushPendingAndFinish(flushHeldAndUtf8 = true)
-                    complete(request, StopReasons.LENGTH, promptTokens, generated, ttftMs, startedAt)
+                    val unreportedDrops = flushPendingAndFinish(flushHeldAndUtf8 = true)
+                    complete(request, StopReasons.LENGTH, promptTokens, generated, ttftMs, startedAt, unreportedDrops)
                 }
 
                 LlamaErrorCode.OUT_OF_MEMORY -> {
@@ -1144,6 +1152,7 @@ internal class InferenceEngineState(
         generated: Int,
         ttftMs: Long,
         startedAt: Long,
+        unreportedDrops: Int = 0,
     ) {
         val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
         val rate = generated * MILLIS_PER_SECOND / elapsed.toFloat()
@@ -1162,7 +1171,22 @@ internal class InferenceEngineState(
                 ttftMs = ttftMs,
                 tokensPerSec = rate,
             )
-        callbacks.deliverControl { request.callback.onDone(request.requestId, stats) }
+        callbacks.deliverControl {
+            if (unreportedDrops > 0) {
+                try {
+                    request.callback.onTokens(
+                        request.requestId,
+                        emptyArray(),
+                        IntArray(0),
+                        unreportedDrops,
+                    )
+                } catch (e: RemoteException) {
+                    @Suppress("UNUSED_EXPRESSION")
+                    e
+                }
+            }
+            request.callback.onDone(request.requestId, stats)
+        }
     }
 
     private fun send(

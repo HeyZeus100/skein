@@ -920,6 +920,279 @@ class InferenceEngineStateTest {
     }
 
     @Test
+    fun `nine and ten sequential stalled requests keep inFlight at most eight and report drops before onDone`() {
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+
+        var step = 0
+        val multiReqBackend =
+            object : FakeLlamaBackend() {
+                override fun kvClear(ctx: Long) {
+                    super.kvClear(ctx)
+                    step = 0
+                }
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = false
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray = "t$id".toByteArray(Charsets.UTF_8)
+            }
+
+        val queuedEngine = InferenceEngineState(multiReqBackend, InlineTaskRunner(), queuedCallbacks)
+        queuedEngine.onSessionUnlocked(epoch)
+        queuedEngine.load(loadRequest())
+
+        val recorders = mutableListOf<RecordingCallback>()
+        val eventLogs = mutableListOf<MutableList<String>>()
+        val tokenTargets = List(9) { 2 } + listOf(5)
+
+        for ((idx, maxTokens) in tokenTargets.withIndex()) {
+            val recorder = RecordingCallback()
+            val events = mutableListOf<String>()
+            recorders += recorder
+            eventLogs += events
+            val cb =
+                object : app.skein.ipc.IInferenceCallback.Stub() {
+                    override fun onTokens(
+                        requestId: Int,
+                        pieces: Array<out String>?,
+                        ids: IntArray?,
+                        dropped: Int,
+                    ) {
+                        recorder.onTokens(requestId, pieces, ids, dropped)
+                        events += "tokens(count=${pieces?.size ?: 0},dropped=$dropped)"
+                    }
+
+                    override fun onDone(
+                        requestId: Int,
+                        stats: app.skein.ipc.GenStats,
+                    ) {
+                        recorder.onDone(requestId, stats)
+                        events += "done(${stats.stopReason})"
+                    }
+
+                    override fun onError(
+                        requestId: Int,
+                        code: Int,
+                        message: String?,
+                    ) {
+                        recorder.onError(requestId, code, message)
+                        events += "error($code)"
+                    }
+                }
+            queuedEngine.generate(generateRequest(requestId = idx + 1, maxTokens = maxTokens), cb)
+            assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+        }
+        assertThat(queuedCallbacks.inFlight).isEqualTo(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        queuedRunner.drain()
+        assertThat(queuedCallbacks.inFlight).isEqualTo(0)
+
+        for (i in 0 until TransportRules.MAX_INFLIGHT_TOKEN_BATCHES) {
+            val delivered = recorders[i].tokenBatches.sumOf { it.size }
+            val dropped = recorders[i].droppedCounts.sum()
+            val stats = recorders[i].done.single().second
+            assertThat(delivered).isEqualTo(2)
+            assertThat(dropped).isEqualTo(0)
+            assertThat(stats.generatedTokens).isEqualTo(2)
+            assertThat(eventLogs[i]).containsExactly("tokens(count=2,dropped=0)", "done(LENGTH)").inOrder()
+        }
+
+        // Request 9 (2 tokens) and Request 10 (5 tokens) had zero free slots under global inFlight == 8.
+        val req9Stats = recorders[8].done.single().second
+        assertThat(recorders[8].tokenBatches.sumOf { it.size }).isEqualTo(0)
+        assertThat(recorders[8].droppedCounts).containsExactly(2).inOrder()
+        assertThat(req9Stats.generatedTokens).isEqualTo(2)
+        assertThat(eventLogs[8]).containsExactly("tokens(count=0,dropped=2)", "done(LENGTH)").inOrder()
+
+        val req10Stats = recorders[9].done.single().second
+        assertThat(recorders[9].tokenBatches.sumOf { it.size }).isEqualTo(0)
+        assertThat(recorders[9].droppedCounts).containsExactly(5).inOrder()
+        assertThat(req10Stats.generatedTokens).isEqualTo(5)
+        assertThat(eventLogs[9]).containsExactly("tokens(count=0,dropped=5)", "done(LENGTH)").inOrder()
+    }
+
+    @Test
+    fun `cancelled and context-full requests under eight-generation saturation report drops before onDone`() {
+        val queuedRunner =
+            object : TaskRunner {
+                val queue = ArrayDeque<() -> Unit>()
+
+                override fun post(block: () -> Unit) {
+                    queue.addLast(block)
+                }
+
+                override fun <T> submitBlocking(block: () -> T): T = block()
+
+                override fun clearPending() = queue.clear()
+
+                override fun shutdown() = Unit
+
+                fun drain() {
+                    while (queue.isNotEmpty()) queue.removeFirst().invoke()
+                }
+            }
+        val queuedCallbacks = CallbackDispatcher(queuedRunner)
+
+        var step = 0
+        var failAtToken: Int? = null
+        var failCode: LlamaErrorCode? = null
+        val backend =
+            object : FakeLlamaBackend() {
+                override fun kvClear(ctx: Long) {
+                    super.kvClear(ctx)
+                    step = 0
+                }
+
+                override fun sampleNext(
+                    ctx: Long,
+                    sampler: Long,
+                ): Int = ++step
+
+                override fun isEog(
+                    model: Long,
+                    token: Int,
+                ): Boolean = false
+
+                override fun tokenToPieceBytes(
+                    model: Long,
+                    id: Int,
+                ): ByteArray =
+                    if (failAtToken == id) {
+                        "<EN".toByteArray(Charsets.UTF_8)
+                    } else {
+                        "t$id".toByteArray(Charsets.UTF_8)
+                    }
+
+                override fun decodePrompt(
+                    ctx: Long,
+                    tokens: IntArray,
+                    nPast: Int,
+                ): Int {
+                    val target = failAtToken
+                    val code = failCode
+                    if (target != null && code != null && tokens.size == 1 && tokens[0] == target) {
+                        throw LlamaException(code, "simulated termination")
+                    }
+                    return super.decodePrompt(ctx, tokens, nPast)
+                }
+            }
+
+        val queuedEngine = InferenceEngineState(backend, InlineTaskRunner(), queuedCallbacks)
+        queuedEngine.onSessionUnlocked(epoch)
+        queuedEngine.load(loadRequest())
+
+        // Saturate all 8 slots with 8 distinct stalled generations (1 batch each).
+        val firstEight = List(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES) { RecordingCallback() }
+        for ((idx, recorder) in firstEight.withIndex()) {
+            queuedEngine.generate(generateRequest(requestId = idx + 1, maxTokens = 2), recorder)
+        }
+        assertThat(queuedCallbacks.inFlight).isEqualTo(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        fun trackedCallback(): Pair<RecordingCallback, MutableList<String>> {
+            val recorder = RecordingCallback()
+            val events = mutableListOf<String>()
+            return recorder to events
+        }
+
+        fun wrap(
+            recorder: RecordingCallback,
+            events: MutableList<String>,
+        ) = object : app.skein.ipc.IInferenceCallback.Stub() {
+            override fun onTokens(
+                requestId: Int,
+                pieces: Array<out String>?,
+                ids: IntArray?,
+                dropped: Int,
+            ) {
+                recorder.onTokens(requestId, pieces, ids, dropped)
+                events += "tokens(count=${pieces?.size ?: 0},dropped=$dropped)"
+            }
+
+            override fun onDone(
+                requestId: Int,
+                stats: app.skein.ipc.GenStats,
+            ) {
+                recorder.onDone(requestId, stats)
+                events += "done(${stats.stopReason})"
+            }
+
+            override fun onError(
+                requestId: Int,
+                code: Int,
+                message: String?,
+            ) {
+                recorder.onError(requestId, code, message)
+                events += "error($code)"
+            }
+        }
+
+        val (cancelRec, cancelEvents) = trackedCallback()
+        failAtToken = 3
+        failCode = LlamaErrorCode.CANCELLED
+        queuedEngine.generate(
+            generateRequest(requestId = 9, maxTokens = 10, stop = listOf("<END>")),
+            wrap(cancelRec, cancelEvents),
+        )
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        val (ctxRec, ctxEvents) = trackedCallback()
+        failAtToken = 4
+        failCode = LlamaErrorCode.CONTEXT_FULL
+        queuedEngine.generate(
+            generateRequest(requestId = 10, maxTokens = 10, stop = listOf("<END>")),
+            wrap(ctxRec, ctxEvents),
+        )
+        assertThat(queuedCallbacks.inFlight).isAtMost(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES)
+
+        queuedRunner.drain()
+
+        for (recorder in firstEight) {
+            assertThat(recorder.tokenBatches.sumOf { it.size }).isEqualTo(2)
+            assertThat(recorder.droppedCounts.sum()).isEqualTo(0)
+        }
+
+        val cancelStats = cancelRec.done.single().second
+        assertThat(cancelRec.tokenBatches.sumOf { it.size }).isEqualTo(0)
+        assertThat(cancelRec.droppedCounts).containsExactly(3).inOrder()
+        assertThat(cancelStats.generatedTokens).isEqualTo(3)
+        assertThat(cancelEvents).containsExactly("tokens(count=0,dropped=3)", "done(CANCELLED)").inOrder()
+
+        val ctxStats = ctxRec.done.single().second
+        assertThat(ctxRec.tokenBatches.sumOf { it.size }).isEqualTo(0)
+        assertThat(ctxRec.droppedCounts).containsExactly(4).inOrder()
+        assertThat(ctxStats.generatedTokens).isEqualTo(4)
+        assertThat(ctxEvents).containsExactly("tokens(count=0,dropped=4)", "done(LENGTH)").inOrder()
+    }
+
+    @Test
     fun `a generation closes every attachment descriptor`() {
         engine.onSessionUnlocked(epoch)
         engine.load(loadRequest())

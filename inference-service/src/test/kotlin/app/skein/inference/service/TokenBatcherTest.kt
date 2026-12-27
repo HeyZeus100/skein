@@ -262,6 +262,19 @@ class TokenBatcherTest {
         assertEquals(1, sent.last().dropped)
         assertEquals(TransportRules.MAX_INFLIGHT_TOKEN_BATCHES, inFlight)
         assertEquals(0, batcher.droppedPieces)
+        assertEquals(0, batcher.drainDroppedPieces())
+    }
+
+    @Test
+    fun `drainDroppedPieces returns remaining count and clears it idempotently`() {
+        inFlight = TransportRules.MAX_INFLIGHT_TOKEN_BATCHES
+        val batcher = batcher()
+        repeat(4) { batcher.offer("a", it) }
+
+        assertFalse(batcher.finish())
+        assertEquals(4, batcher.drainDroppedPieces())
+        assertEquals(0, batcher.droppedPieces)
+        assertEquals(0, batcher.drainDroppedPieces())
     }
 
     @Test

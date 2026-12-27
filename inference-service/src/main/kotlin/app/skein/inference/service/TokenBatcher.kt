@@ -154,6 +154,17 @@ class TokenBatcher private constructor(
         return droppedPieces == 0
     }
 
+    /**
+     * Returns and clears any remaining unreported [droppedPieces] after a
+     * saturated [finish] so a caller handing off terminal drop reporting to a
+     * deferred control callback never double-reports drops.
+     */
+    fun drainDroppedPieces(): Int {
+        val unreported = droppedPieces
+        droppedPieces = 0
+        return unreported
+    }
+
     private fun reset() {
         pieces.clear()
         ids.clear()
