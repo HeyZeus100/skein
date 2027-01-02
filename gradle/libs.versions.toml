@@ -7,14 +7,14 @@ material3 = "1.4.0"
 material3-adaptive = "1.3.0"
 androidx-window = "1.5.1"
 androidx-sqlite = "2.7.1"
-androidx-work = "2.11.2"
+androidx-work = "2.12.0"
 androidx-biometric = "1.1.0"
 # skein-gg11.13: biometric 1.1.0 pulls androidx.fragment 1.2.5, whose
 # FragmentActivity still enforces the legacy 16-bit request-code rule and
 # crashes every ActivityResult launcher hosted by MainActivity. 1.3+ dropped
 # the check and delegates to the ActivityResult APIs; pinned explicitly.
 androidx-fragment = "1.9.1"
-androidx-core-ktx = "1.19.0"
+androidx-core-ktx = "1.19.1"
 androidx-activity-compose = "1.13.0"
 androidx-lifecycle = "2.11.0"
 # skein-xtov.24.4 (AL-05, the D8 gate): Navigation 3, latest stable
@@ -37,7 +37,7 @@ androidx-test-espresso = "3.7.0"
 androidx-test-espresso-device = "1.1.0"
 androidx-test-runner = "1.7.0"
 androidx-test-rules = "1.7.0"
-androidx-work-testing = "2.11.2"
+androidx-work-testing = "2.12.0"
 turbine = "1.2.1"
 truth = "1.4.5"
 ktlint-gradle = "14.2.0"
