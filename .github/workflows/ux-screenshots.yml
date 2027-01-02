@@ -41,10 +41,10 @@ jobs:
     continue-on-error: true # remove when the §4.3 flip criteria hold (ux-baselines/README.md "CI")
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.3.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v4.8.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -58,8 +58,10 @@ jobs:
           sdkmanager "platforms;android-37" "build-tools;36.0.0" || true
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
+          # MIT-licensed cache; the v6 default is proprietary.
+          cache-provider: basic
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       # verifyRoborazziDebug is a root aggregate task spanning all seven
@@ -125,7 +127,7 @@ jobs:
 
       - name: Upload screenshot diffs
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ux-screenshot-diffs
           path: |
@@ -140,7 +142,7 @@ jobs:
 
       - name: Upload screenshot verification records
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ux-verification-records
           path: |

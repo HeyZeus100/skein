@@ -4,6 +4,9 @@ import app.skein.core.vault.db.FakeSkeinSQLiteNative
 import app.skein.core.vault.db.SkeinSQLiteDriver
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
+import java.io.File
+import java.net.JarURLConnection
+import java.net.URL
 
 /**
  * Host-JVM unit tests for [Migrator]'s discovery step, using
@@ -81,19 +84,14 @@ class MigratorTest {
         // (skein-7d0l): catches "added a migration file but forgot to list
         // it in INDEX.txt" (or the reverse) without needing the Android
         // instrumented suite. Directory listing off a classloader doesn't
-        // work for JAR/APK resources (see Migrator's discoverMigrations
-        // doc), but a JVM unit test can resolve the resource URL back to a
-        // real `file:` URL under `build/resources/.../migrations/` and list
-        // that directory directly.
+        // work for APK resources (see Migrator's discoverMigrations doc), but
+        // a JVM unit test can list them: AGP 9.5+ puts module resources on
+        // the test classpath as a JAR, earlier versions as a directory.
         val indexUrl =
             requireNotNull(Migrator::class.java.classLoader?.getResource("migrations/INDEX.txt")) {
                 "migrations/INDEX.txt not on the classpath"
             }
-        val migrationsDir =
-            requireNotNull(java.io.File(indexUrl.toURI()).parentFile) {
-                "migrations/INDEX.txt resolved to a file with no parent directory"
-            }
-        val indexText = migrationsDir.resolve("INDEX.txt").readText(Charsets.UTF_8)
+        val indexText = indexUrl.readText(Charsets.UTF_8)
         val listedFiles =
             indexText
                 .lineSequence()
@@ -102,10 +100,8 @@ class MigratorTest {
                 .toSet()
 
         val actualFiles =
-            migrationsDir
-                .listFiles { f -> f.isFile && f.name.endsWith(".sql") }
-                .orEmpty()
-                .map { it.name }
+            siblingFileNames(indexUrl)
+                .filter { it.endsWith(".sql") }
                 .toSet()
 
         assertThat(listedFiles).isEqualTo(actualFiles)
@@ -327,5 +323,27 @@ class MigratorTest {
         assertThat(
             migrationWitness("DROP TABLE IF EXISTS main.a.b;"),
         ).isNull()
+    }
+
+    private fun siblingFileNames(url: URL): List<String> {
+        val connection = url.openConnection()
+        if (connection !is JarURLConnection) {
+            val directory = requireNotNull(File(url.toURI()).parentFile) { "$url has no parent directory" }
+            return directory
+                .listFiles { f -> f.isFile }
+                .orEmpty()
+                .map { it.name }
+        }
+        connection.useCaches = false
+        val prefix = connection.entryName.substringBeforeLast('/') + "/"
+        return connection.jarFile.use { jar ->
+            jar
+                .entries()
+                .asSequence()
+                .filter { !it.isDirectory && it.name.startsWith(prefix) }
+                .map { it.name.removePrefix(prefix) }
+                .filter { '/' !in it }
+                .toList()
+        }
     }
 }

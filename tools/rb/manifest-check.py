@@ -393,11 +393,11 @@ def self_test(repo: str) -> int:
         ("ndk version", '"27.3.13750724"', '"26.1.10909125"'),
         (
             "wrapper jar sha256",
-            "7a9ce74cff467ca1bf60a4fcd9f05185acceda4d0f382434d393e17864262c5d",
+            "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98",
             "0" * 64,
         ),
-        ("agp version", 'version: "9.4.1"', 'version: "9.9.9"'),
-        ("kotlin version", 'version: "2.4.20"', 'version: "2.0.0"'),
+        ("agp version", 'version: "9.5.0"', 'version: "9.9.9"'),
+        ("kotlin version", 'version: "2.4.21"', 'version: "2.0.0"'),
         ("compile_sdk", "compile_sdk: 37", "compile_sdk: 36"),
         (
             "llama.cpp pin",

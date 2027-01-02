@@ -70,16 +70,16 @@ toolchain:
     source: "core/vault/build.gradle.kts, inference-service/build.gradle.kts (ndkVersion)"
 
   gradle:
-    version: "9.7.1"
-    distribution_url: "https://services.gradle.org/distributions/gradle-9.7.1-bin.zip"
+    version: "9.8.2"
+    distribution_url: "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip"
     # sha256 of the checked-in wrapper JAR — the binary this repo asks you to
     # execute. The distribution ZIP itself is NOT pinned via
     # `distributionSha256Sum` yet; see skein-ddp's follow-up bead.
-    wrapper_jar_sha256: "7a9ce74cff467ca1bf60a4fcd9f05185acceda4d0f382434d393e17864262c5d"
+    wrapper_jar_sha256: "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98"
     source: "gradle/wrapper/gradle-wrapper.properties, gradle/wrapper/gradle-wrapper.jar"
 
   agp:
-    version: "9.4.1"
+    version: "9.5.0"
     # AGP writes this verbatim into
     # META-INF/com/android/build/gradle/app-metadata.properties as
     # `androidGradlePluginVersion`. A diff in that entry means "you are on the
@@ -87,7 +87,7 @@ toolchain:
     source: "gradle/libs.versions.toml [versions].agp"
 
   kotlin:
-    version: "2.4.20"
+    version: "2.4.21"
     source: "gradle/libs.versions.toml [versions].kotlin"
 
   android_sdk:

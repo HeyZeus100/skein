@@ -1,20 +1,20 @@
 [versions]
-agp = "9.4.1"
-kotlin = "2.4.20"
+agp = "9.5.0"
+kotlin = "2.4.21"
 ksp = "2.3.12"
 compose-bom = "2026.09.00"
 material3 = "1.4.0"
 material3-adaptive = "1.3.0"
 androidx-window = "1.5.1"
 androidx-sqlite = "2.7.1"
-androidx-work = "2.11.2"
+androidx-work = "2.12.0"
 androidx-biometric = "1.1.0"
 # skein-gg11.13: biometric 1.1.0 pulls androidx.fragment 1.2.5, whose
 # FragmentActivity still enforces the legacy 16-bit request-code rule and
 # crashes every ActivityResult launcher hosted by MainActivity. 1.3+ dropped
 # the check and delegates to the ActivityResult APIs; pinned explicitly.
 androidx-fragment = "1.9.1"
-androidx-core-ktx = "1.19.0"
+androidx-core-ktx = "1.19.1"
 androidx-activity-compose = "1.13.0"
 androidx-lifecycle = "2.11.0"
 # skein-xtov.24.4 (AL-05, the D8 gate): Navigation 3, latest stable
@@ -26,7 +26,7 @@ androidx-navigation3 = "1.2.0"
 androidx-datastore = "1.2.1"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.11.0"
-jetbrains-markdown = "0.7.14"
+jetbrains-markdown = "0.7.18"
 onnxruntime = "1.27.0"
 sigstore-java = "2.3.0"
 pdfbox-android = "2.0.27.0"
@@ -37,15 +37,15 @@ androidx-test-espresso = "3.7.0"
 androidx-test-espresso-device = "1.1.0"
 androidx-test-runner = "1.7.0"
 androidx-test-rules = "1.7.0"
-androidx-work-testing = "2.11.2"
+androidx-work-testing = "2.12.0"
 turbine = "1.2.1"
 truth = "1.4.5"
 ktlint-gradle = "14.2.0"
 # skein-xtov.9: JVM screenshot tests (Robolectric native graphics) — the only
 # visual evidence the UX overhaul can produce, since FLAG_SECURE blacks out
-# device screenshots. 1.75.0 is the latest release (2026-09-21); AGP 9 support
+# device screenshots. AGP 9 support
 # landed in 1.x (#782, Jan 2026). See docs/ux/research/ROBORAZZI_SPIKE.md.
-roborazzi = "1.75.0"
+roborazzi = "1.76.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidx-core-ktx" }
