@@ -7,6 +7,10 @@ updates:
     open-pull-requests-limit: 10
     cooldown:
       default-days: 7
+    ignore:
+      # 1.29+ adds INTERNET and a telemetry initializer; see docs/DEPENDENCY_NOTES.md.
+      - dependency-name: "com.microsoft.onnxruntime:*"
+        versions: [">=1.29.0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

@@ -45,4 +45,6 @@ The build guard `checkManifestGuardsDevDebug` validates that the merged manifest
 
 ### Last checked
 
+**2027-01-01**: 1.29.0 through 1.32.0 (including 1.31.1) declare `INTERNET`, and the 1.31.0 AAR also registers an auto-starting `TelemetryInitializer` provider. 1.28.0 declares neither. PR #28 (1.31.0) not taken; Dependabot now ignores 1.29.0 and later.
+
 **2026-09-20**: ONNX Runtime 1.29.0 declares both `INTERNET` and `ACCESS_NETWORK_STATE`. PR #6 closed, pin remains at 1.27.x.
